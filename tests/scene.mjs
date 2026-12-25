@@ -102,36 +102,38 @@ export async function verifyAssistant(
   assert.ok(await page.getByLabel("Reduzir movimento").isChecked());
   await button("Fechar ajustes").click();
 
-  // Verify dynamic contextual tabs are hidden by default when idle
-  assert.equal(await page.getByRole("tab", { name: /^Agentes/ }).count(), 0);
-  assert.equal(await page.getByRole("tab", { name: /^Navegador/ }).count(), 0);
-  assert.equal(await page.getByRole("tab", { name: /^Tela/ }).count(), 0);
+  // Agents is a permanent workspace; contextual browser remains unavailable when closed.
+  await button("Agentes").click();
+  await page.getByRole("heading", { name: "Central de agentes" }).waitFor();
+  await button("Conversa").click();
+  await message.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Navegador", exact: true }).count(), 0);
 
   if (!options.isDesktop) {
     // Trigger contextual browser split-pane via chat (Codex-style)
     await message.fill("abre o navegador embutido");
     await button("Enviar").click();
     await page.getByRole("textbox", { name: "Barra de endereço" }).waitFor();
-    await page.getByRole("tab", { name: /^Navegador/ }).waitFor();
+    await button("Navegador").waitFor();
     await page.waitForTimeout(350);
     await page.screenshot({ path: "docs/assistant-browser.png" });
 
     // Close browser tab and verify it vanishes cleanly
     await button("Fechar navegador").click();
     await message.waitFor();
-    assert.equal(await page.getByRole("tab", { name: /^Navegador/ }).count(), 0);
+    assert.equal(await button("Navegador").count(), 0);
 
-    // Trigger contextual agent spawn via chat and verify Agentes tab appears dynamically
+    // Trigger an agent via chat and inspect the mission in its permanent workspace.
     await state("idle");
     await message.fill("crie um agente para pesquisar IA");
     await button("Enviar").click();
-    await page.getByRole("tab", { name: /^Agentes/ }).waitFor();
-    await page.getByRole("tab", { name: /^Agentes/ }).click();
-    await page.getByRole("heading", { name: "Central de Agentes" }).waitFor();
-    await page.getByText("Concluído").waitFor();
+    await button("Agentes").waitFor();
+    await button("Agentes").click();
+    await page.getByRole("heading", { name: "Central de agentes" }).waitFor();
+    await page.getByText("Concluído", { exact: true }).first().waitFor();
     await page.waitForTimeout(200);
     await page.screenshot({ path: "docs/assistant-agents.png" });
-    await page.getByRole("tab", { name: /^Núcleo/ }).click();
+    await button("Conversa").click();
     await message.waitFor();
   }
 

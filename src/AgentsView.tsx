@@ -127,12 +127,16 @@ function formatElapsed(startMs: number, endMs?: number, nowMs = Date.now()) {
 
 export function AgentsView({
   agents,
+  preview,
+  error,
   onLaunch,
   onCancel,
   onRemove,
   onSendToCore,
 }: {
   agents: AgentRun[];
+  preview: boolean;
+  error: string | null;
   onLaunch: (role: AgentRole, name: string, task: string) => Promise<void>;
   onCancel: (id: string) => Promise<void>;
   onRemove: (id: string) => void;
@@ -173,6 +177,8 @@ export function AgentsView({
     try {
       await onLaunch(selectedRole, activePreset.name, clean);
       setTaskInput("");
+    } catch {
+      // The parent workspace displays the error; retain the editable mission.
     } finally {
       setLaunching(false);
     }
@@ -199,31 +205,26 @@ export function AgentsView({
       className="ag-shell"
       aria-label="Central de Agentes"
     >
-      {/* Top Mission Control Bar */}
       <header className="ag-topbar">
-        <div className="ag-brand">
-          <span className="ag-brand-icon">
-            <Bot size={16} />
-          </span>
-          <div>
-            <h2>Agentes Autônomos</h2>
-            <p>Até 3 missões paralelas em segundo plano com resumo falado</p>
-          </div>
+        <div>
+          <span className="console-kicker">02 / TRABALHO EM PARALELO</span>
+          <h1>Central de agentes</h1>
+          <p>Delegue tarefas especializadas sem parar a conversa principal.</p>
         </div>
-
-        <div className="ag-metrics">
+        <div className="ag-metrics" aria-label="Estado das missões">
           <span className={runningCount > 0 ? "ag-pill live" : "ag-pill"}>
-            <i />
-            {runningCount > 0 ? `${runningCount} rodando` : "Em espera"}
+            <i />{runningCount > 0 ? `${runningCount} em execução` : "Nenhuma em execução"}
           </span>
-          {doneCount > 0 && (
-            <span className="ag-pill done">{doneCount} concluído(s)</span>
-          )}
+          {doneCount > 0 && <span className="ag-pill done">{doneCount} concluída{doneCount !== 1 ? "s" : ""}</span>}
         </div>
       </header>
-
+      <div className={agents.length === 0 ? "ag-console-grid is-empty" : "ag-console-grid"}>
       {/* Sleek Compact Command Launcher */}
       <div className="ag-composer">
+        <div className="ag-launch-heading">
+          <span className="ag-launch-icon"><Bot size={19} /></span>
+          <div><h2>Nova missão</h2><p>Escolha quem vai trabalhar na tarefa.</p></div>
+        </div>
         <div
           className="ag-role-pills"
           role="radiogroup"
@@ -250,13 +251,11 @@ export function AgentsView({
         </div>
 
         <form className="ag-form" onSubmit={(e) => void handleSubmit(e)}>
-          <input
-            type="text"
-            value={taskInput}
-            placeholder={`Delegar missão para ${activePreset.name}...`}
-            aria-label="Missão do agente"
-            onChange={(e) => setTaskInput(e.target.value)}
-          />
+          <label htmlFor="agent-task">{activePreset.name}</label>
+          <textarea id="agent-task" value={taskInput} rows={3} aria-label="Missão do agente"
+            placeholder="Descreva o objetivo e o resultado esperado…"
+            onChange={(e) => setTaskInput(e.target.value)} />
+          <div className="ag-form-actions">
           <button
             type="button"
             className="ag-btn ghost"
@@ -272,22 +271,23 @@ export function AgentsView({
             disabled={!taskInput.trim() || launching}
           >
             <Play size={13} />
-            Lançar
+            {preview ? "Simular missão" : "Lançar missão"}
           </button>
+          </div>
         </form>
+        {error && <p className="ag-launch-error" role="alert">{error}</p>}
+        <div className="ag-launch-foot"><i />{preview ? "Prévia: nenhuma ferramenta real será acionada." : "Até 3 missões em segundo plano."}</div>
       </div>
 
       {/* Main Content: Empty State or Master-Detail Split */}
       {agents.length === 0 ? (
         <div className="ag-empty">
-          <div className="ag-empty-orb">
-            <Bot size={26} />
+          <div className="ag-activity-title"><h2>Fila de missões</h2><span>00</span></div>
+          <div className="ag-empty-inner">
+            <div className="ag-empty-orb" aria-hidden="true"><Bot size={24} /></div>
+            <h3>Nenhuma missão ainda</h3>
+            <p>Novas missões e seus resultados aparecem aqui. Você pode voltar para a conversa enquanto elas rodam.</p>
           </div>
-          <h3>Nenhuma missão ativa</h3>
-          <p>
-            Escolha uma especialidade acima ou peça por voz ao J.A.R.V.I.S. — quando
-            concluir, ele fala o resumo automaticamente.
-          </p>
         </div>
       ) : (
         <div className="ag-workspace">
@@ -432,17 +432,20 @@ export function AgentsView({
                   <div className="ag-error-box">{activeAgent.error}</div>
                 ) : activeAgent.output ? (
                   <MarkdownBlocks text={activeAgent.output} />
-                ) : (
+                ) : activeAgent.status === "running" ? (
                   <div className="ag-loading-state">
                     <Loader2 size={18} className="spin" />
-                    <span>Pesquisando e estruturando resposta...</span>
+                    <span>Executando missão…</span>
                   </div>
+                ) : (
+                  <div className="ag-loading-state"><span>{activeAgent.status === "cancelled" ? "Missão cancelada." : "Nenhuma resposta disponível."}</span></div>
                 )}
               </div>
             </article>
           )}
         </div>
       )}
+      </div>
     </section>
   );
 }

@@ -13,31 +13,22 @@ import { createRoot } from "react-dom/client";
 import {
   Aperture,
   ArrowUp,
-  Bot,
+  ArrowUpRight,
+  Calculator,
   ClipboardPaste,
   Clock,
   FileCode2,
   FileText,
-  Focus,
-  Globe,
-  History,
-  Maximize2,
   Mic,
-  Minimize2,
+  Newspaper,
   Paperclip,
-  Plus,
   Radio,
   Shield,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
-  Smartphone,
-  Sparkles,
   Square,
-  Terminal,
+  Timer,
   Upload,
-  Volume2,
-  VolumeX,
   X,
   Zap,
 } from "lucide-react";
@@ -173,7 +164,9 @@ import {
   SpeechQueue,
   WakeWordMonitor,
 } from "./voice";
+import { CoreSidebar, WorkspaceChrome, type WorkspaceView } from "./WorkspaceChrome";
 import "./style.css";
+import "./cockpit.css";
 
 const statusLabel: Record<CoreState, string> = {
   idle: "Em repouso",
@@ -318,6 +311,9 @@ function App() {
   const [, setTimerTick] = useState(0);
 
   const [streamingText, setStreamingText] = useState("");
+  const [outgoing, setOutgoing] = useState<{ conversationId: string; text: string; afterId?: string } | null>(null);
+  const threadViewportRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
   const [liveTools, setLiveTools] = useState<ToolTrace[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -358,9 +354,7 @@ function App() {
   const [muted, setMuted] = useState(() => readLs("muted") === "true");
   const [audioError, setAudioError] = useState(false);
 
-  const [workspaceView, setWorkspaceView] = useState<
-    "core" | "agents" | "browser" | "diff" | "terminal" | "routines"
-  >("core");
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("core");
   const [agents, setAgents] = useState<AgentRun[]>([]);
   const [fileDiffs, setFileDiffs] = useState<FileDiffRecord[]>([]);
   const [terminalSessions, setTerminalSessions] = useState<TerminalSession[]>(
@@ -772,6 +766,7 @@ function App() {
       setAttachedFiles([]);
     }
     setErrorBanner(null);
+    setOutgoing({ conversationId: convId, text: finalText, afterId: messages.at(-1)?.id });
     setStreamingText("");
     setLiveTools([]);
     setPendingApproval(null);
@@ -810,6 +805,8 @@ function App() {
       setIsStreaming(false);
       setErrorBanner(err instanceof Error ? err.message : String(err));
       activate("idle");
+    } finally {
+      setOutgoing((current) => current?.conversationId === convId ? null : current);
     }
     if (workspaceView === "core") {
       inputRef.current?.focus();
@@ -838,6 +835,7 @@ function App() {
       });
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
+      throw err;
     }
   }
 
@@ -1845,7 +1843,6 @@ function App() {
   const lastAssistant = [...messages]
     .reverse()
     .find((m) => m.role === "assistant");
-  const subtitleText = streamingText || lastAssistant?.text || "";
   const activeTool = liveTools.find((t) => t.status === "running");
   const visibleTraces =
     liveTools.length > 0 ? liveTools : (lastAssistant?.tool_events ?? []);
@@ -1858,11 +1855,27 @@ function App() {
     !muted;
 
   const quickPrompts = [
-    "Que horas são?",
-    "Notícias de hoje",
-    "Abrir calculadora",
-    "Timer de 5 minutos",
+    { label: "Pesquisar notícias", prompt: "Notícias de hoje", icon: Newspaper },
+    { label: "Marcar um timer", prompt: "Timer de 5 minutos", icon: Timer },
+    { label: "Abrir calculadora", prompt: "Abrir calculadora", icon: Calculator },
   ];
+  const outgoingText = outgoing?.conversationId === activeConvId ? outgoing.text : "";
+  const hasThread = messages.length > 0 || !!outgoingText || isStreaming;
+  const currentTitle = conversations.find((c) => c.id === activeConvId)?.title ?? "";
+  const activeProject = projects.find((p) => p.id === activeProjectId);
+  const openAiSettings = () => {
+    setSettingsTab("ai");
+    setDrawer("settings");
+  };
+
+  useEffect(() => {
+    pinnedToBottomRef.current = true;
+  }, [activeConvId, outgoingText, workspaceView]);
+
+  useEffect(() => {
+    const viewport = threadViewportRef.current;
+    if (viewport && pinnedToBottomRef.current) viewport.scrollTop = viewport.scrollHeight;
+  }, [messages, outgoingText, streamingText, workspaceView]);
 
   if (!isTauri && showLanding) {
     return (
@@ -1889,7 +1902,9 @@ function App() {
     <main
       data-state={mode}
       data-theme={theme}
-      className={`${immersive ? "immersive" : ""} ${!isTauri ? "web-preview" : ""}`}
+      className={`jarvis-cockpit ${immersive ? "immersive" : ""} ${!isTauri ? "web-preview" : ""}`}
+      data-view={workspaceView}
+      data-reduced={reduced || undefined}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes("Files")) {
           e.preventDefault();
@@ -1919,31 +1934,60 @@ function App() {
         </div>
       )}
 
-      <header>
-        <div className="brand-group">
-          <div className="brand">
-            <Aperture />
-            <strong>JARVIS</strong>
-          </div>
-          {!isTauri && !immersive && (
-            <button
-              type="button"
-              className="mode-pill"
-              aria-label="Voltar ao site de apresentação"
-              title="Voltar à página de apresentação do J.A.R.V.I.S."
-              onClick={() => {
-                try {
-                  window.history.replaceState(null, "", window.location.pathname);
-                } catch {
-                  /* ignore */
-                }
-                setShowLanding(true);
-              }}
-            >
-              <Globe />
-              <span>Site Oficial</span>
-            </button>
-          )}
+      <WorkspaceChrome
+        view={workspaceView}
+        drawer={drawer}
+        preview={!isTauri}
+        immersive={immersive}
+        muted={muted}
+        fullscreen={isFullscreen}
+        title={currentTitle}
+        recent={conversations.filter((c) => c.message_count > 0).slice(0, 5)}
+        activeConversationId={activeConvId}
+        onSelectConversation={(id) => {
+          setDrawer("none");
+          setWorkspaceView("core");
+          void loadConversation(id);
+        }}
+        bubbles={{ agents: agents.filter((a) => a.status === "running").length, diff: fileDiffs.length, terminal: terminalSessions.filter((session) => session.running).length }}
+        hasBrowser={browserSessionOpen}
+        onView={(view) => {
+          if (view === "routines") {
+            void listSkills().then(setSkills).catch(() => {});
+            void listRoutines().then(setRoutines).catch(() => {});
+          }
+          setDrawer("none");
+          setWorkspaceView(view);
+        }}
+        onNew={() => {
+          setWorkspaceView("core");
+          setDrawer("none");
+          void startNewConversation();
+        }}
+        onHistory={() => setDrawer((d) => (d === "history" ? "none" : "history"))}
+        onSettings={() => setDrawer((d) => (d === "settings" ? "none" : "settings"))}
+        onMobile={() => {
+          setSettingsTab("mobile");
+          setDrawer((d) => d === "settings" && settingsTab === "mobile" ? "none" : "settings");
+        }}
+        onPalette={() => setPaletteOpen((prev) => !prev)}
+        onMute={() => handleMascotQuickAction("toggle_mute")}
+        onFullscreen={() => void handleToggleFullscreen()}
+        onImmersive={() => {
+          setImmersive(!immersive);
+          setDrawer("none");
+        }}
+        onCloseBrowser={handleCloseBrowserPanel}
+        onLanding={() => {
+          try {
+            window.history.replaceState(null, "", window.location.pathname);
+          } catch {
+            /* ignore */
+          }
+          setShowLanding(true);
+        }}
+        controls={<div className="cockpit-live-controls">
+          <span className="hud-clock" aria-hidden="true">{clockText}</span>
           {!immersive && (
             <button
               type="button"
@@ -2006,254 +2050,49 @@ function App() {
               </button>
             </div>
           )}
-        </div>
-
-        {!immersive && (agents.length > 0 || browserSessionOpen || fileDiffs.length > 0 || terminalSessions.length > 0 || workspaceView === "terminal" || workspaceView === "routines") && (
-          <div className="workspace-dock contextual-dock" role="tablist" aria-label="Áreas de trabalho">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspaceView === "core"}
-              className={workspaceView === "core" ? "dock-tab active" : "dock-tab"}
-              onClick={() => setWorkspaceView("core")}
-            >
-              <Sparkles />
-              <span>Núcleo</span>
-            </button>
-            {workspaceView === "routines" && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceView === "routines"}
-                className="dock-tab active"
-                onClick={() => setWorkspaceView("routines")}
-              >
-                <Zap />
-                <span>Skills &amp; Rotinas</span>
-              </button>
-            )}
-            {(terminalSessions.length > 0 || workspaceView === "terminal") && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceView === "terminal"}
-                className={workspaceView === "terminal" ? "dock-tab active" : "dock-tab"}
-                onClick={() => setWorkspaceView("terminal")}
-              >
-                <Terminal />
-                <span>Terminal</span>
-                {terminalSessions.some((s) => s.running) && (
-                  <i className="dock-dot" />
-                )}
-              </button>
-            )}
-            {agents.length > 0 && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceView === "agents"}
-                className={workspaceView === "agents" ? "dock-tab active" : "dock-tab"}
-                onClick={() => setWorkspaceView("agents")}
-              >
-                <Bot />
-                <span>Agentes</span>
-                <em className="dock-badge">
-                  {agents.filter((a) => a.status === "running").length || agents.length}
-                </em>
-              </button>
-            )}
-            {fileDiffs.length > 0 && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceView === "diff"}
-                className={workspaceView === "diff" ? "dock-tab active" : "dock-tab"}
-                onClick={() => setWorkspaceView("diff")}
-              >
-                <FileCode2 />
-                <span>Código</span>
-                <em className="dock-badge">{fileDiffs.length}</em>
-              </button>
-            )}
-            {browserSessionOpen && (
-              <div className="dock-tab-group">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceView === "browser"}
-                  className={workspaceView === "browser" ? "dock-tab active" : "dock-tab"}
-                  onClick={() => setWorkspaceView("browser")}
-                >
-                  <Globe />
-                  <span>Navegador</span>
-                  <i className="dock-dot" />
-                </button>
-                <button
-                  type="button"
-                  className="dock-close-btn"
-                  aria-label="Fechar aba navegador"
-                  title="Fechar navegador embutido"
-                  onClick={handleCloseBrowserPanel}
-                >
-                  <X />
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        <nav>
-          {!immersive && (
-            <span className="hud-clock" aria-hidden="true">
-              {clockText}
-            </span>
-          )}
-          {!immersive && (
-            <button
-              aria-label="Nova conversa"
-              title="Nova conversa"
-              onClick={() => void startNewConversation()}
-            >
-              <Plus />
-            </button>
-          )}
-          {!immersive && (
-            <button
-              aria-label="Skills e Rotinas"
-              title="Skills (/comandos) e Rotinas Proativas"
-              className={workspaceView === "routines" ? "active" : undefined}
-              onClick={() => {
-                void listSkills().then(setSkills).catch(() => {});
-                void listRoutines().then(setRoutines).catch(() => {});
-                setWorkspaceView((v) => (v === "routines" ? "core" : "routines"));
-              }}
-            >
-              <Zap />
-            </button>
-          )}
-          {!immersive && (
-            <button
-              aria-label="Terminal ao Vivo"
-              title="Terminal ao Vivo"
-              className={workspaceView === "terminal" ? "active" : undefined}
-              onClick={() =>
-                setWorkspaceView((v) => (v === "terminal" ? "core" : "terminal"))
-              }
-            >
-              <Terminal />
-            </button>
-          )}
-          {!immersive && (
-            <button
-              aria-label="Conectar Celular"
-              title="Conectar Celular (QR Code)"
-              aria-expanded={drawer === "settings" && settingsTab === "mobile"}
-              onClick={() => {
-                setSettingsTab("mobile");
-                setDrawer((d) =>
-                  d === "settings" && settingsTab === "mobile" ? "none" : "settings",
-                );
-              }}
-            >
-              <Smartphone />
-            </button>
-          )}
-          {!immersive && (
-            <button
-              aria-label="Histórico da conversa"
-              title="Conversas, Projetos e Memória"
-              aria-expanded={drawer === "history"}
-              onClick={() =>
-                setDrawer((d) => (d === "history" ? "none" : "history"))
-              }
-            >
-              <History />
-            </button>
-          )}
-          <button
-            aria-label={muted ? "Ativar som" : "Silenciar"}
-            title={muted ? "Ativar som" : "Silenciar"}
-            onClick={() => {
-              const next = !muted;
-              saveLs("muted", String(next));
-              setMuted(next);
-              mutedRef.current = next;
-              if (next) speechRef.current?.stop();
-            }}
-          >
-            {muted ? <VolumeX /> : <Volume2 />}
-          </button>
-          <button
-            aria-label="Ajustes"
-            title="Ajustes"
-            aria-expanded={drawer === "settings"}
-            onClick={() =>
-              setDrawer((d) => (d === "settings" ? "none" : "settings"))
-            }
-          >
-            <SlidersHorizontal />
-          </button>
-          <button
-            aria-label={isFullscreen ? "Sair da tela cheia" : "Tela cheia"}
-            title={isFullscreen ? "Sair da tela cheia (F11)" : "Tela cheia (F11)"}
-            aria-pressed={isFullscreen}
-            onClick={() => void handleToggleFullscreen()}
-          >
-            {isFullscreen ? <Minimize2 /> : <Maximize2 />}
-          </button>
-          <button
-            aria-label={immersive ? "Sair do modo imersivo" : "Modo imersivo"}
-            title={immersive ? "Sair do modo imersivo" : "Modo imersivo"}
-            aria-pressed={immersive}
-            onClick={() => {
-              setImmersive(!immersive);
-              setDrawer("none");
-            }}
-          >
-            <Focus />
-          </button>
-        </nav>
-      </header>
-
-      {!isTauri && !immersive && (
-        <aside className="web-preview-banner" aria-label="Sobre a demonstração">
-          <strong>Demonstração visual</strong>
-          <span>IA, voz e controle do Windows exigem o aplicativo desktop configurado.</span>
-          <a href="https://github.com/k48w/Jarvis/releases/tag/v8.0.0" target="_blank" rel="noreferrer">Baixar para Windows</a>
-        </aside>
-      )}
+        </div>}
+      />
       <div className="workspace">
-        <section
-          className={
-            workspaceView === "core" || immersive
-              ? "observatory"
-              : "observatory dimmed"
-          }
-          aria-label="Núcleo de plasma"
-        >
-          <Stage
-              state={mode}
-              quality={quality}
-              theme={theme}
-              reduced={reduced}
-              audioLevel={audioLevelRef}
-          />
-          <HudOverlay state={mode} immersive={immersive || workspaceView !== "core"} />
-          {(workspaceView === "core" || immersive) && (
-            <div className="core-caption">
-              <span role="status">
-                <i />
-                {statusLabel[mode]}
-              </span>
-              {activeTool && (
-                <div className="tool-live">
-                  {activeTool.title}
-                  {activeTool.summary ? ` · ${activeTool.summary}` : ""}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+        {immersive ? (
+          <section className="observatory" aria-label="Núcleo de plasma">
+            <Stage state={mode} quality={quality} theme={theme} reduced={reduced} audioLevel={audioLevelRef} />
+            <HudOverlay state={mode} immersive />
+            <div className="core-caption"><span role="status"><i />{statusLabel[mode]}</span></div>
+          </section>
+        ) : workspaceView === "core" && (
+          <CoreSidebar
+            status={statusLabel[mode]}
+            connection={!isTauri ? "Sem conexão de IA nesta prévia" : config.provider === "local" ? `Configurar IA local · ${config.local_model}` : isProviderConfigured ? providerLabel(config) : "Configurar conexão de IA"}
+            preview={!isTauri}
+            wakeWord={config.wake_word_enabled}
+            muted={muted}
+            onConfigure={openAiSettings}
+            mascot={!isTauri && showMascot ? (
+              <MascotBuddy
+                  mode={mode}
+                  speaking={isSpeaking}
+                  reduced={reduced}
+                  audioLevel={audioLevelRef}
+                  disabledMic={isStreaming || mode === "thinking"}
+                  externalBubble={mascotBubble}
+                  externalReaction={mascotReaction}
+                  muted={muted}
+                  wakeWord={config.wake_word_enabled}
+                  onNewChat={() => {
+                  setWorkspaceView("core");
+                  void startNewConversation();
+                }}
+                  onToggleMic={() => void toggleListen()}
+                  onQuickAction={handleMascotQuickAction}
+                />
+            ) : null}
+          >
+            <Stage state={mode} quality={quality} theme={theme} reduced={reduced} audioLevel={audioLevelRef} />
+            <HudOverlay state={mode} immersive />
+            <div className="core-viewport-tag"><span>CORE 01</span><span aria-hidden="true">+</span></div>
+            {activeTool && <div className="tool-live" title={activeTool.summary}>{activeTool.title}</div>}
+          </CoreSidebar>
+        )}
 
         {screenPulseKind && (
           <div className={`screen-scan-overlay ${screenPulseKind}`} aria-hidden="true">
@@ -2266,9 +2105,11 @@ function App() {
           </div>
         )}
 
-        {!immersive && workspaceView === "agents" && agents.length > 0 && (
+        {!immersive && workspaceView === "agents" && (
           <AgentsView
             agents={agents}
+            preview={!isTauri}
+            error={errorBanner}
             onLaunch={handleLaunchAgent}
             onCancel={handleCancelAgent}
             onRemove={handleRemoveAgent}
@@ -2376,7 +2217,57 @@ function App() {
         )}
 
         {!immersive && workspaceView === "core" && (
-          <section className="conversation">
+          <section className="conversation" aria-label="Conversa com JARVIS">
+            <div className={hasThread ? "conversation-scroll with-thread" : "conversation-scroll"}
+              ref={threadViewportRef}
+              onScroll={(event) => {
+                const el = event.currentTarget;
+                pinnedToBottomRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 96;
+              }}>
+              {hasThread ? (
+                <div className="console-thread" aria-label="Mensagens">
+                  <div className="console-thread-heading">
+                    <span className="console-kicker">CONVERSA</span>
+                    <h1>{currentTitle || "Nova conversa"}</h1>
+                  </div>
+                  {messages.map((message) => (
+                    message.role === "user" ? (
+                      <article className="thread-user" key={message.id}><span>Você</span><p>{message.text}</p></article>
+                    ) : (
+                      <ResponseCard key={message.id} text={message.text} streaming={false}
+                        speaking={isSpeaking && message.id === lastAssistant?.id && !streamingText}
+                        canReplay={canReplayVoice} onReplay={() => handleReplayText(message.text)} />
+                    )
+                  ))}
+                  {outgoingText && !messages.some((m, index) => m.role === "user" && m.text === outgoingText && index > messages.findIndex((prev) => prev.id === outgoing?.afterId)) && (
+                    <article className="thread-user"><span>Você</span><p>{outgoingText}</p></article>
+                  )}
+                  {streamingText ? (
+                    <ResponseCard text={streamingText} streaming={isStreaming} speaking={isSpeaking}
+                      canReplay={false} onReplay={() => {}} />
+                  ) : isStreaming && <p className="thread-wait" role="status"><i />JARVIS está processando…</p>}
+                </div>
+              ) : (
+                <div className="console-welcome">
+                  <div className="welcome-mark"><Aperture aria-hidden="true" /></div>
+                  <div className="console-kicker">01 / CONVERSA</div>
+                  <h1>O que vamos<br />fazer agora?</h1>
+                  <p>Escreva um comando, envie um arquivo ou abra uma conversa por voz.</p>
+                  <div className="welcome-prompts" aria-label="Sugestões rápidas">
+                    <span className="console-kicker">PARA COMEÇAR</span>
+                    <div>
+                      {quickPrompts.map(({ label, prompt, icon: Icon }) => (
+                        <button key={prompt} type="button" className="welcome-prompt"
+                          onClick={() => { setDraft(prompt); inputRef.current?.focus(); }}>
+                          <Icon aria-hidden="true" /><span>{label}</span><ArrowUpRight aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="conversation-bottom">
             {pendingApproval && (
               <div className="approval-card" role="alertdialog" aria-label="Aprovação de ação">
                 <div className="approval-head">
@@ -2463,29 +2354,6 @@ function App() {
               </div>
             )}
 
-            <ResponseCard
-              text={subtitleText}
-              streaming={isStreaming}
-              speaking={isSpeaking}
-              canReplay={canReplayVoice}
-              onReplay={() => handleReplayText(subtitleText)}
-            />
-
-            {!subtitleText && !isStreaming && !pendingApproval && (
-              <div className="quick-prompts" aria-label="Sugestões rápidas">
-                {quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="quick-chip"
-                    onClick={() => void submitText(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            )}
-
             <VoiceSpectrum
               state={mode}
               audioLevel={audioLevelRef}
@@ -2552,7 +2420,7 @@ function App() {
                   ref={inputRef}
                   aria-label="Mensagem"
                   value={draft}
-                  placeholder="Fale com J.A.R.V.I.S., cole um print (Ctrl+V) ou arraste arquivos…"
+                  placeholder="Escreva uma mensagem para o JARVIS…"
                   maxLength={4000}
                   onChange={(e) => setDraft(e.target.value)}
                   onPaste={(e) => {
@@ -2581,6 +2449,7 @@ function App() {
                     }
                   }}
                 />
+                <div className="console-form-footer">
                 <div className="form-actions">
                   <button
                     type="button"
@@ -2602,6 +2471,9 @@ function App() {
                   >
                     <ClipboardPaste />
                   </button>
+                </div>
+                <span className="console-composer-hint">Enter para enviar</span>
+                <div className="form-actions">
                   <button
                     type="button"
                     className="mic"
@@ -2635,40 +2507,14 @@ function App() {
                     </button>
                   )}
                 </div>
+                </div>
               </form>
-              <small className="local-note">
-                {isTauri
-                  ? `${providerLabel(config)}${
-                      activeProjectId
-                        ? ` · Projeto: ${projects.find((p) => p.id === activeProjectId)?.name ?? "Vinculado"}`
-                        : ""
-                    } · ${permissionLabels[config.permission_mode]}`
-                  : "Demonstração visual · IA e ações disponíveis no aplicativo desktop"}
-              </small>
+              <small className="local-note">{activeProject ? `Projeto: ${activeProject.name}` : "Sem projeto vinculado"}<span>{isTauri ? "Sessão desktop" : "Prévia local · respostas simuladas"}</span></small>
+            </div>
             </div>
           </section>
         )}
       </div>
-
-      {!isTauri && !immersive && showMascot && workspaceView !== "browser" && (
-        <MascotBuddy
-          mode={mode}
-          speaking={isSpeaking}
-          reduced={reduced}
-          audioLevel={audioLevelRef}
-          disabledMic={isStreaming || mode === "thinking"}
-          externalBubble={mascotBubble}
-          externalReaction={mascotReaction}
-          muted={muted}
-          wakeWord={config.wake_word_enabled}
-          onNewChat={() => {
-            setWorkspaceView("core");
-            void startNewConversation();
-          }}
-          onToggleMic={() => void toggleListen()}
-          onQuickAction={handleMascotQuickAction}
-        />
-      )}
 
       {drawer === "history" && (
         <HistoryDrawer
@@ -2681,10 +2527,12 @@ function App() {
           messages={messages}
           memories={memories}
           onSelectConversation={(id) => {
+            setWorkspaceView("core");
             void loadConversation(id);
             setDrawer("none");
           }}
           onCreateConversation={(projectId) => {
+            setWorkspaceView("core");
             void startNewConversation(projectId ?? null);
             setDrawer("none");
           }}
