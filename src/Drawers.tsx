@@ -276,12 +276,27 @@ export function HistoryDrawer({
     }
   }
 
+  const [memoryError, setMemoryError] = useState("");
+  const [savingMemory, setSavingMemory] = useState(false);
+  const memoryLength = Array.from(memoryDraft.trim()).length;
+  function scopeName(id?: string | null) {
+    return id ? projects.find(project => project.id === id)?.name ?? "Projeto indisponível" : "Global";
+  }
+
   async function submitMemory(e: React.FormEvent) {
     e.preventDefault();
     const clean = memoryDraft.trim();
-    if (!clean) return;
-    setMemoryDraft("");
-    await onAddMemory(clean);
+    if (!clean || savingMemory || memoryLength > 400) return;
+    setSavingMemory(true);
+    setMemoryError("");
+    try {
+      await onAddMemory(clean);
+      setMemoryDraft("");
+    } catch (error) {
+      setMemoryError(String(error));
+    } finally {
+      setSavingMemory(false);
+    }
   }
 
   async function handlePickFolder() {
@@ -662,14 +677,20 @@ export function HistoryDrawer({
             <input
               type="text"
               value={memoryDraft}
-              placeholder="Ex.: Meu nome é Lucas, gosto de respostas curtas"
+              placeholder="Ex.: Prefiro respostas curtas"
+              aria-describedby="memory-scope"
+              aria-invalid={memoryLength > 400}
+              disabled={savingMemory}
               aria-label="Nova memória"
-              onChange={(e) => setMemoryDraft(e.target.value)}
+              onChange={(e) => { setMemoryDraft(e.target.value); setMemoryError(""); }}
             />
-            <button type="submit" className="mini-btn accent">
-              Salvar
+            <button type="submit" className="mini-btn accent" disabled={savingMemory || !memoryLength || memoryLength > 400}>
+              {savingMemory ? "Salvando…" : "Salvar"}
             </button>
           </form>
+          <small id="memory-scope">Destino · {scopeName(activeProjectId)} · {memoryLength}/400</small>
+          {memoryLength > 400 && <p role="alert">Reduza o texto para 400 caracteres.</p>}
+          {memoryError && <p role="alert">{memoryError}</p>}
           <div className="memory-list">
             {memories.length === 0 ? (
               <p className="empty-hint">
@@ -678,12 +699,17 @@ export function HistoryDrawer({
             ) : (
               memories.map((m) => (
                 <div key={m.id} className="memory-item">
-                  <span>{m.content}</span>
+                  <span style={{overflowWrap:"anywhere"}}><small>{scopeName(m.project_id)}</small><br />{m.content}</span>
                   <button
                     type="button"
                     className="icon-tiny"
                     aria-label="Remover memória"
-                    onClick={() => void onDeleteMemory(m.id)}
+                    onClick={() => {
+                      if (window.confirm("Excluir esta memória de " + scopeName(m.project_id) + "?")) {
+                        setMemoryError("");
+                        void onDeleteMemory(m.id).catch(error => setMemoryError(String(error)));
+                      }
+                    }}
                   >
                     <Trash2 />
                   </button>

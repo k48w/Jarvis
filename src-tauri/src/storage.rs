@@ -382,10 +382,14 @@ pub fn remember(
     if trimmed.is_empty() {
         return Err("Memória vazia".to_string());
     }
+    if trimmed.chars().count() > 400 {
+        return Err("Use até 400 caracteres por memória.".into());
+    }
+    let folded = trimmed.to_lowercase();
     let mut items = list_memories(data_dir)?;
     if let Some(existing) = items
         .iter()
-        .find(|m| m.project_id == project_id && m.content.eq_ignore_ascii_case(trimmed))
+        .find(|m| m.project_id == project_id && m.content.to_lowercase() == folded)
         .cloned()
     {
         return Ok(existing);
@@ -393,7 +397,7 @@ pub fn remember(
     let item = MemoryItem {
         project_id,
         id: Uuid::new_v4().to_string(),
-        content: trimmed.chars().take(400).collect(),
+        content: trimmed.to_owned(),
         created_at: Utc::now().to_rfc3339(),
     };
     items.push(item.clone());
@@ -480,6 +484,19 @@ mod tests {
         assert!(remember(&dir, "outro", None).is_err());
         assert_eq!(fs::read(memory_path(&dir)).unwrap(), b"invalid");
     }
+    #[test]
+    fn memory_never_truncates_or_duplicates_accented_text() {
+        let dir = temp_dir("length");
+        let original = "Á".repeat(400);
+        let saved = add_memory(&dir, &original).unwrap();
+        assert_eq!(saved.content, original);
+        assert_eq!(add_memory(&dir, &original.to_lowercase()).unwrap().id, saved.id);
+        assert!(add_memory(&dir, &"🙂".repeat(401)).is_err());
+        assert!(add_memory(&dir, "Anotação: ghp_exemplo").is_err());
+        assert_eq!(list_memories(&dir).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn memory_add_dedup_and_delete() {
         let dir = temp_dir("mem");
