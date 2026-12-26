@@ -45,7 +45,19 @@ export async function verifyAssistant(
   await memInput.fill("Preferência de teste E2E");
   await button("Salvar").click();
   await page.getByText("Preferência de teste E2E", { exact: true }).waitFor();
-  await button("Remover memória").click();
+  const confirmation = async accept => {
+    const dialog = page.waitForEvent("dialog");
+    const click = button("Remover memória").click();
+    const prompt = await dialog;
+    const expected = prompt.type() === "confirm" && prompt.message().includes("Excluir esta memória");
+    if (expected && accept) await prompt.accept();
+    else await prompt.dismiss();
+    await click;
+    assert.ok(expected);
+  };
+  await confirmation(false);
+  await page.getByText("Preferência de teste E2E", { exact: true }).waitFor();
+  await confirmation(true);
   await page
     .getByText("Preferência de teste E2E", { exact: true })
     .waitFor({ state: "detached" });

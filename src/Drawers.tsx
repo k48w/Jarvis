@@ -699,7 +699,7 @@ export function HistoryDrawer({
             ) : (
               memories.map((m) => (
                 <div key={m.id} className="memory-item">
-                  <span style={{overflowWrap:"anywhere"}}><small>{scopeName(m.project_id)}</small><br />{m.content}</span>
+                  <span style={{overflowWrap:"anywhere"}}><small>{scopeName(m.project_id)}</small><br /><span>{m.content}</span></span>
                   <button
                     type="button"
                     className="icon-tiny"
