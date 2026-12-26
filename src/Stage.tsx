@@ -37,6 +37,7 @@ export interface StageProps {
   quality: 'Low' | 'High' | 'Ultra';
   theme: VisualTheme;
   reduced: boolean;
+  compact?: boolean;
   audioLevel?: RefObject<number>;
 }
 
@@ -363,7 +364,24 @@ function PacedFrames({ interval }: { interval: number }) {
   return null;
 }
 
+// Probe existing frames only. Ignore wake-up gaps and require sustained pressure
+// before lowering the default profile. Avoid repeated buffer reallocations.
+function FrameProbe({ onPressure }: { onPressure: () => void }) {
+  const samples = useRef({ total: 0, slow: 0 });
+  useFrame((_, dt) => {
+    if (dt < 0.001 || dt > 0.45 || samples.current.total >= 12) return;
+    if (dt > 0.068) samples.current.slow++;
+    if (++samples.current.total === 12 && samples.current.slow >= 8) onPressure();
+  });
+  return null;
+}
+
 function WebGLStage(props: StageProps) {
+  const [constrained, setConstrained] = useState(false);
+  const adapt = props.quality === "High" && !props.reduced;
+  // The reader displays at 66% (42% on small screens). Retain oversampling.
+  const scale = props.compact && props.quality !== "Ultra" ? 0.78 : adapt && constrained ? 0.86 : 1;
+  const density = Math.min(Math.max(1, window.devicePixelRatio), settings[props.quality].dpr);
   // Freeze the current buffer instead of disposing the WebGL context.
   const [paused, setPaused] = useState(document.hidden);
   useEffect(() => {
@@ -412,9 +430,10 @@ function WebGLStage(props: StageProps) {
       resize={{ offsetSize: true }}
       frameloop={paused ? "never" : interval ? "demand" : "always"}
       camera={{ fov: 30, near: 0.1, far: 100, position: [0, 0, 7] }}
-      dpr={[1, settings[props.quality].dpr]}
+      dpr={scale === 1 ? [1, settings[props.quality].dpr] : density * scale}
       gl={{ alpha: false, antialias: true }}
     >
+      {adapt && !constrained && !paused && !props.compact && <FrameProbe onPressure={() => setConstrained(true)} />}
       <PacedFrames interval={interval} />
       <CoreScene {...props} responseStart={responseStart} pointerRef={pointerRef} />
     </Canvas>

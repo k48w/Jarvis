@@ -2491,7 +2491,7 @@ function App() {
                 />
             ) : null}
           >
-            <Stage state={mode} quality={quality} theme={theme} reduced={reduced} audioLevel={audioLevelRef} />
+            <Stage state={mode} compact={hasThread || contextOpen} quality={quality} theme={theme} reduced={reduced} audioLevel={audioLevelRef} />
             <HudOverlay state={mode} immersive />
             <div className="core-viewport-tag"><span>CORE 01</span><span aria-hidden="true">+</span></div>
           </CoreSidebar>
