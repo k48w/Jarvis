@@ -328,6 +328,7 @@ function App() {
   const [streamingText, setStreamingText] = useState("");
   const [outgoing, setOutgoing] = useState<{ conversationId: string; text: string; afterId?: string } | null>(null);
   const threadViewportRef = useRef<HTMLDivElement>(null);
+  const turnRef = useRef<string | null>(null);
   const closedTurnRef = useRef<string | null>(null);
   const [interrupted, setInterrupted] = useState<"cancelled" | "error">();
   const [sections, setSections] = useState<string[]>([]);
@@ -740,7 +741,13 @@ function App() {
 
   async function loadConversation(id: string) {
     dismissContext();
+    if (isStreamingRef.current || micRef.current || nativeMicRecordingRef.current ||
+        browserSpeechRef.current || modeRef.current === "thinking") await stopAll();
     const conv = await getConversation(id);
+    turnRef.current = null;
+    setOutgoing(null);
+    setInterrupted(undefined);
+    setErrorBanner(null);
     setActiveConvId(conv.id);
     activeConvIdRef.current = conv.id;
     setActiveProjectId(conv.project_id ?? null);
@@ -754,6 +761,9 @@ function App() {
     if (isStreamingRef.current || micRef.current || nativeMicRecordingRef.current ||
         browserSpeechRef.current || modeRef.current === "thinking") await stopAll();
     const conv = await createConversation(undefined, projectId ?? null);
+    turnRef.current = null;
+    setOutgoing(null);
+    setInterrupted(undefined);
     setActiveConvId(conv.id);
     activeConvIdRef.current = conv.id;
     setActiveProjectId(conv.project_id ?? null);
@@ -946,6 +956,9 @@ function App() {
       setAttachedFiles([]);
     }
     setErrorBanner(null);
+    const turnId = crypto.randomUUID();
+    turnRef.current = turnId;
+    const prior = new Set(messages.map(m => m.id));
     closedTurnRef.current = null;
     setInterrupted(undefined);
     pinnedToBottomRef.current = true;
@@ -980,10 +993,15 @@ function App() {
       const imgPayload = pendingImg
         ? { base64: pendingImg.base64, mimeType: pendingImg.mimeType }
         : null;
-      const updated = await sendMessage(convId, finalText, imgPayload, occurrence);
-      if (activeConvIdRef.current === convId) setMessages(updated.messages);
+      const updated = await sendMessage(convId, finalText, imgPayload, occurrence, turnId);
+      if (turnRef.current !== turnId || activeConvIdRef.current !== convId) return;
+      // A fast reply or agent note can arrive before IPC returns the user-message snapshot.
+      const known = new Set(updated.messages.map(m => m.id));
+      setMessages(current => [...updated.messages,
+        ...current.filter(m => !prior.has(m.id) && !known.has(m.id))]);
       void refreshLists();
     } catch (err) {
+      if (turnRef.current !== turnId || closedTurnRef.current === convId) return;
       isStreamingRef.current = false;
       setIsStreaming(false);
       const reason = err instanceof Error ? err.message : String(err);
@@ -996,7 +1014,7 @@ function App() {
       }
       activate("idle");
     } finally {
-      setOutgoing((current) => current?.conversationId === convId ? null : current);
+      if (turnRef.current === turnId) setOutgoing(null);
     }
     if (workspaceView === "core") {
       inputRef.current?.focus();
@@ -1736,6 +1754,8 @@ function App() {
       }
 
       if (ev.conversationId !== activeConvIdRef.current) return;
+      if ("turnId" in ev && ev.turnId && ev.turnId !== turnRef.current) return;
+      if (closedTurnRef.current === ev.conversationId && ev.type !== "model_updated") return;
 
       if (ev.type === "tool_start") {
         setLiveTools((prev) => {
@@ -1791,6 +1811,7 @@ function App() {
           speech.pushDelta(ev.text);
         }
       } else if (ev.type === "done") {
+        closedTurnRef.current = ev.conversationId;
         isStreamingRef.current = false;
         setIsStreaming(false);
         setStreamingText("");
@@ -2019,6 +2040,8 @@ function App() {
         const targetId = ev.conversationId;
         // Companion turns also deliver deltas, without a local submit.
         if (targetId) {
+          turnRef.current = null;
+          setOutgoing(null);
           closedTurnRef.current = null;
           setInterrupted(undefined);
           setStreamingText("");
@@ -2031,6 +2054,7 @@ function App() {
         if (targetId) {
           void getConversation(targetId)
             .then((conv) => {
+              if (activeConvIdRef.current !== targetId || turnRef.current) return;
               setMessages(conv.messages);
               setActiveProjectId(conv.project_id ?? null);
             })

@@ -914,6 +914,7 @@ pub(crate) async fn handle_client_core(
                     prompt_text,
                     None,
                     None,
+                    None,
                 )
                 .await
                 {

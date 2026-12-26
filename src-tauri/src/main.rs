@@ -496,6 +496,7 @@ pub(crate) async fn dispatch_chat_turn(
     text: String,
     attachment: Option<ImageAttachment>,
     occurrence: Option<String>,
+    turn_id: Option<String>,
 ) -> Result<Conversation, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -582,7 +583,7 @@ pub(crate) async fn dispatch_chat_turn(
                             "jarvis:chat-event",
                             json!({
                                 "type": "done",
-                                "conversationId": conv_id,
+                                "turnId": turn_id, "conversationId": conv_id,
                                 "message": assistant_msg
                             }),
                         );
@@ -593,7 +594,7 @@ pub(crate) async fn dispatch_chat_turn(
                             "jarvis:chat-event",
                             json!({
                                 "type": "error",
-                                "conversationId": conv_id,
+                                "turnId": turn_id, "conversationId": conv_id,
                                 "error": e
                             }),
                         );
@@ -606,7 +607,7 @@ pub(crate) async fn dispatch_chat_turn(
                     "jarvis:chat-event",
                     json!({
                         "type": "cancelled",
-                        "conversationId": conv_id
+                        "turnId": turn_id, "conversationId": conv_id
                     }),
                 );
             }
@@ -616,7 +617,7 @@ pub(crate) async fn dispatch_chat_turn(
                     "jarvis:chat-event",
                     json!({
                         "type": "error",
-                        "conversationId": conv_id,
+                        "turnId": turn_id, "conversationId": conv_id,
                         "error": err
                     }),
                 );
@@ -636,6 +637,7 @@ async fn send_message(
     image_base64: Option<String>,
     image_mime: Option<String>,
     occurrence: Option<String>,
+    turn_id: Option<String>,
 ) -> Result<Conversation, String> {
     let attachment = image_base64
         .map(|b| b.trim().to_string())
@@ -661,6 +663,7 @@ async fn send_message(
         text,
         attachment,
         occurrence.clone(),
+        turn_id,
     )
     .await;
     if result.is_err() {

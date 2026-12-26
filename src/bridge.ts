@@ -251,9 +251,9 @@ export type ChatEvent =
       provider: Provider;
       model: string;
     }
-  | { type: "done"; conversationId: string; message: StoredMessage }
-  | { type: "cancelled"; conversationId: string }
-  | { type: "error"; conversationId: string; error: string };
+  | { type: "done"; turnId?: string | null; conversationId: string; message: StoredMessage }
+  | { type: "cancelled"; turnId?: string | null; conversationId: string }
+  | { type: "error"; turnId?: string | null; conversationId: string; error: string };
 
 export interface TimerFiredEvent {
   id: string;
@@ -691,6 +691,7 @@ export async function sendMessage(
   text: string,
   image?: { base64: string; mimeType: string } | null,
   occurrence?: string,
+  turnId?: string,
 ): Promise<Conversation> {
   if (isTauri) {
     return invoke<Conversation>("send_message", {
@@ -699,6 +700,7 @@ export async function sendMessage(
       imageBase64: image?.base64 ?? null,
       imageMime: image?.mimeType ?? null,
       occurrence: occurrence ?? null,
+      turnId,
     });
   }
   const convs = lsReadArray<Conversation>(BROWSER_CONVS_KEY);
