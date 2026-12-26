@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readBlocks } from "../src/reading.ts";
+import { readBlocks, tableText } from "../src/reading.ts";
 
 test("open fence keeps whitespace and untrusted markup intact", () => {
   const raw = "```c++\r\n  int x;\r\n<img>\r\n";
@@ -20,4 +20,8 @@ test("lists maintain source numbers and headings stay distinct",()=>{
   assert.equal(blocks[1].start,4);
   assert.equal(blocks[2].start,8);
   assert.deepEqual(blocks[3].items,["D","E"]);
+});
+
+test("table export isolates fields and neutralizes spreadsheet expressions",()=>{
+  assert.equal(tableText(["A","B"],[["=1+1","-4"],["  @cmd","a\tb"]]),"A\tB\n'=1+1\t-4\n'@cmd\ta b");
 });

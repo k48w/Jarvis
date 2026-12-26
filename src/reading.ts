@@ -80,3 +80,12 @@ export function readBlocks(raw: string): Block[] {
   }
   return blocks;
 }
+
+// Keep each source value in one column. Neutralize spreadsheet formulas.
+export function tableText(header: string[], rows: string[][]) {
+  const cell = (value: string) => {
+    const clean = value.replace(/[\t\r\n]/g, " ").trim();
+    return /^[=+\-@＝＋－＠]/u.test(clean) && !/^-?\d+([.,]\d+)?$/.test(clean) ? "'" + clean : clean;
+  };
+  return [header, ...rows].map(row => row.map(cell).join("\t")).join("\n");
+}

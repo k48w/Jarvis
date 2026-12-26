@@ -156,3 +156,15 @@
   & .ag-empty-inner h3 { font-size:20px; letter-spacing:-.02em }
   & .ag-empty-inner p { max-width:33ch; color:#b1c9da; font-size:14px; line-height:1.6 }
 }
+
+.table-group { display:grid; grid-template-columns:minmax(0,1fr); margin:1em 0 }
+.table-group .read-table { margin:0 }
+.table-group .read-action { justify-self:end; margin-top:3px }
+.read-code > div { flex-wrap:wrap }
+.read-code > div > span { margin-right:auto }
+.read-code .read-action[aria-pressed=true] { color:#92edff; background:#193749 }
+.jarvis-cockpit .reading-prose .read-code[data-wrap] pre { white-space:pre-wrap; overflow-wrap:anywhere }
+.read-code [data-token=comment] { color:#97b3c2 }
+.read-code [data-token=string] { color:#9ce3c5 }
+.read-code [data-token=keyword] { color:#8addfe }
+.read-code [data-token=number] { color:#ffc58e }

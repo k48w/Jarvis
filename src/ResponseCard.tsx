@@ -1,9 +1,9 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { AudioLines, Check, Copy, Volume2 } from "lucide-react";
+import { AudioLines, Check, Copy, Volume2, WrapText } from "lucide-react";
 import { safeContextUrl } from "./context-contract";
 import { TurnActivity } from "./TurnActivity";
 import type { ToolTrace } from "./bridge";
-import { readBlocks } from "./reading";
+import { readBlocks, tableText } from "./reading";
 
 function renderInline(line: string, keyPrefix: string): ReactNode[] {
   const parts: ReactNode[] = [];
@@ -44,13 +44,13 @@ function renderInline(line: string, keyPrefix: string): ReactNode[] {
   return parts;
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({ text, label }: { text: string | (() => string); label: string }) {
   const [result, setResult] = useState("");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(typeof text === "string" ? text : text());
       setResult("Copiado");
     } catch {
       setResult("Falha ao copiar");
@@ -61,8 +61,41 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   return (
     <button type="button" className="read-action" aria-label={label} title={label} onClick={copy}>
       {result === "Copiado" ? <Check /> : <Copy />}
-      <span aria-live="polite">{result || "Copiar"}</span>
+      <span aria-live="polite">{result || (label === "Copiar tabela" ? label : "Copiar")}</span>
     </button>
+  );
+}
+
+function highlight(text: string, lang: string) {
+  // Bounded, text-only highlighting. Keep the exact source for copying.
+  if (!/^(?:js|jsx|ts|tsx|javascript|typescript|json)$/i.test(lang) || text.length > 16000) return text;
+  const tokens = /\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b(?:const|let|var|return|async|await|function|export|import|from|if|else|new|true|false|null|\d+(?:\.\d+)?)\b/g;
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(tokens)) {
+    const token = match[0];
+    const kind = token.startsWith("/") ? "comment" : /^["']/.test(token) ? "string" : /^\d/.test(token) ? "number" : "keyword";
+    parts.push(text.slice(last, match.index), <span key={match.index} data-token={kind}>{token}</span>);
+    last = match.index + token.length;
+  }
+  return [...parts, text.slice(last)];
+}
+
+function CodeSample({ text, lang, receiving }: { text: string; lang: string; receiving: boolean }) {
+  const [wrap, setWrap] = useState(false);
+  return (
+    <div className="read-code" data-wrap={wrap || undefined}>
+      <div>
+        <span>{lang}{receiving ? " · recebendo" : ""}</span>
+        <button type="button" className="read-action" aria-pressed={wrap}
+          aria-label="Quebrar linhas do código" title="Quebrar linhas do código"
+          onClick={() => setWrap(value => !value)}>
+          <WrapText /> Ajustar
+        </button>
+        <CopyButton label="Copiar código" text={text} />
+      </div>
+      <pre tabIndex={0} aria-label={lang}><code>{receiving ? text : highlight(text, lang)}</code></pre>
+    </div>
   );
 }
 
@@ -84,7 +117,8 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({ text, streaming }: 
             return <blockquote key={i}>{inline(block.text)}</blockquote>;
           case "table":
             return (
-              <div className="read-table" key={i} tabIndex={0} role="region" aria-label="Tabela da resposta">
+              <div className="table-group" key={i}>
+                <div className="read-table" tabIndex={0} role="region" aria-label="Tabela da resposta">
                 <table>
                   <thead><tr>{block.header.map((s, j) =>
                     <th scope="col" key={j} style={{textAlign: block.align[j]}}>{inline(s)}</th>)}</tr></thead>
@@ -92,17 +126,12 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({ text, streaming }: 
                     <tr key={r}>{row.map((s, j) =>
                       <td key={j} style={{textAlign: block.align[j]}}>{inline(s)}</td>)}</tr>)}</tbody>
                 </table>
+                </div>
+                {!streaming && <CopyButton label="Copiar tabela" text={() => tableText(block.header, block.rows)} />}
               </div>
             );
           case "code":
-            return (
-              <div className="read-code" key={i}>
-                <div><span>{block.lang}{block.open && streaming ? " · recebendo" : ""}</span>
-                  <CopyButton label="Copiar código" text={block.text} />
-                </div>
-                <pre tabIndex={0} aria-label={block.lang}><code>{block.text}</code></pre>
-              </div>
-            );
+            return <CodeSample key={i} text={block.text} lang={block.lang} receiving={block.open && !!streaming} />;
           default:
             return <p key={i}>{inline(block.text)}</p>;
         }

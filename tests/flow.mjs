@@ -80,6 +80,24 @@ try {
   await p.getByText("Negada",{exact:true}).waitFor();
   await btn("Interromper").click();
   await p.locator(".turn-activity").waitFor({state:"detached"});
+  await send("Compare as distâncias e mostre o comando completo.");
+  const line='const roteiro = planejarTravessia({ origem: "Mirante", destino: "Vale", distancia: 20, paradas: ["Rio", "Abrigo"] });';
+  const answer=["## Travessia em dois dias","| Trecho | km | Tempo |","| --- | ---: | ---: |","| Mirante → Rio | 12 | 4 h 30 |","| Rio → Vale | 8 | 3 h |","","### Gerar roteiro","```ts",line,"```"].join("\n");
+  await done(answer);
+  const pre=p.locator(".read-code pre");
+  assert.ok(await pre.evaluate(el=>el.scrollWidth>el.clientWidth));
+  await btn("Quebrar linhas do código").press("Enter");
+  assert.ok(await pre.evaluate(el=>el.scrollWidth===el.clientWidth));
+  assert.equal(await pre.textContent(),line);
+  assert.equal(await pre.locator('[data-token="keyword"]').first().textContent(),"const");
+  await shot("04-leitura");
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
+    writeText:async text=>{window.lastCopy=text}
+  }}));
+  await btn("Copiar tabela").click();
+  assert.equal(await p.evaluate(()=>window.lastCopy),"Trecho\tkm\tTempo\nMirante → Rio\t12\t4 h 30\nRio → Vale\t8\t3 h");
+  await btn("Copiar código").click();
+  assert.equal(await p.evaluate(()=>window.lastCopy),line);
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();
