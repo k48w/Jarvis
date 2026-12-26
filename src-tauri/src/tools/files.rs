@@ -9,18 +9,31 @@ use tauri::{AppHandle, Emitter};
 
 pub(crate) fn check_path(path: &std::path::Path) -> Result<(), String> {
     use std::path::Component;
-    if path.to_string_lossy().starts_with(r"\\") || is_protected_write_path(path).is_some() {
+    if path.to_string_lossy().replace('/', "\\").starts_with(r"\\")
+        || is_protected_write_path(path).is_some()
+    {
         return Err("Caminho de sistema ou rede bloqueado.".into());
     }
     for part in path.components() {
         if let Component::Normal(raw) = part {
             let name = raw.to_string_lossy().to_lowercase();
-            if name.contains(':')
+            let stem = name.split('.').next().unwrap_or_default().trim_end();
+            let device = matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+                || stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt"))
+                    .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+            if device || name.contains(':')
                 || name.ends_with([' ', '.'])
                 || name.starts_with(".env")
                 || name.ends_with(".pem")
                 || name.ends_with(".key")
                 || name.ends_with(".pfx")
+                || name.ends_with(".p12")
+                || name.ends_with(".ppk")
+                || name.ends_with(".kdbx")
+                || name.starts_with("id_ecdsa")
+                || name == ".git-credentials"
+                || name == "logins.json"
+                || name == "key4.db"
                 || name.contains("credentials")
                 || name.contains("secrets")
                 || name.starts_with("id_rsa")
@@ -206,24 +219,34 @@ pub(crate) fn tool_read_file(
     let path = resolve_user_path(raw_path)?;
     let meta = std::fs::metadata(&path)
         .map_err(|e| format!("Arquivo não encontrado '{}': {e}", path.display()))?;
-    if meta.is_dir() {
-        return Err("O caminho informado é uma pasta. Use list_files.".to_string());
+    if !meta.is_file() {
+        return Err("A leitura exige um arquivo regular.".to_string());
     }
     if meta.len() > 2_500_000 {
         return Err("Arquivo muito grande (> 2.5 MB) para leitura direta completa.".to_string());
     }
-    let raw = std::fs::read_to_string(&path).map_err(|e| {
+    use std::io::Read;
+    let mut raw = String::new();
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(2_500_001).read_to_string(&mut raw))
+        .map_err(|e| {
         format!(
             "Não foi possível ler '{}' como texto UTF-8: {e}",
             path.display()
         )
     })?;
 
+    if raw.len() > 2_500_000 {
+        return Err("Arquivo excedeu o limite durante a leitura.".into());
+    }
     let lines: Vec<&str> = raw.lines().collect();
     let total = lines.len();
     let start = start_line.unwrap_or(1).max(1);
-    let max_end = (start + 399).min(total.max(1));
-    let end = end_line.unwrap_or(max_end).min(total).min(start + 399);
+    let max_end = start.saturating_add(399).min(total);
+    let end = end_line.unwrap_or(max_end).min(max_end);
+    if total > 0 && end < start && start <= total {
+        return Err("A linha final é anterior à inicial.".into());
+    }
 
     if total == 0 {
         return Ok(format!("Arquivo vazio: {}", path.display()));
@@ -240,13 +263,32 @@ pub(crate) fn tool_read_file(
         path.display()
     );
     for (idx, line) in lines.iter().enumerate().take(end).skip(start - 1) {
-        out.push_str(&format!("{}: {}\n", idx + 1, line));
-        if out.len() > 24_000 {
-            out.push_str("\n... (conteúdo truncado; use start_line/end_line para continuar)");
+        let row = format!("{}: {}\n", idx + 1, line);
+        if out.len() + row.len() > 24_000 {
+            let mut remaining = 24_000usize.saturating_sub(out.len()).min(row.len());
+            while !row.is_char_boundary(remaining) { remaining -= 1; }
+            out.push_str(&row[..remaining]);
+            out.push_str(&format!("\n… Limite de leitura na linha {}.", idx + 1));
             break;
         }
+        out.push_str(&row);
     }
     Ok(out)
+}
+
+#[test]
+fn file_read_rejects_devices_and_bounds_long_lines() {
+    for name in ["//host/share", "NUL.txt", "COM1", "Lpt3.log", ".git-credentials", "vault.kdbx", "cert.p12"] {
+        assert!(check_path(std::path::Path::new(name)).is_err());
+    }
+    let path = std::env::temp_dir().join(format!("jarvis-read-{}.txt", uuid::Uuid::new_v4()));
+    let raw = path.to_string_lossy();
+    std::fs::write(&path, "ação🙂".repeat(9_000)).unwrap();
+    let text = tool_read_file(&raw, None, None).unwrap();
+    assert!(text.len() < 24_100 && text.contains("Limite de leitura"));
+    assert!(tool_read_file(&raw, Some(usize::MAX), None).is_err());
+    assert!(tool_read_file(&raw, Some(1), Some(0)).is_err());
+    let _ = std::fs::remove_file(path);
 }
 
 pub(crate) fn tool_search_files(
