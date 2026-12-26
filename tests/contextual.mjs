@@ -95,8 +95,8 @@ async function checkFit(p, locator, message) {
     "Viewport must not scroll horizontally");
 }
 
-async function proof(p, name) {
-  const png = await p.screenshot({ path: path.join(output, name), animations: "disabled" });
+async function proof(p, name, omitBackground = false) {
+  const png = await p.screenshot({ path: path.join(output, name), animations: "disabled", omitBackground });
   assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 }
 
@@ -229,6 +229,63 @@ async function browserPreview(p) {
   await mascots(p);
 }
 
+const SKIN_KEY = "jarvis.mascot.skin";
+const SKINS = [
+  ["Robô 3D", "robot-3d"],
+  ["Holograma", "hologram"],
+  ["Pixel Art", "pixel"],
+  ["Clássico", "classic"],
+];
+
+function sprite(avatar, id) {
+  return avatar.locator(`.mascot-sprite[data-skin="${id}"]`);
+}
+
+async function atlasStats(rendered) {
+  await rendered.waitFor();
+  const stats = await rendered.evaluate(async (el) => {
+    const css = getComputedStyle(el);
+    const source = /url\(["']?(.*?)["']?\)/.exec(css.backgroundImage)?.[1];
+    if (!source) return { source: null };
+    const img = new Image();
+    img.src = source;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const cx = canvas.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(img, 0, 0);
+    const w = canvas.width / 2, h = canvas.height / 2;
+    const quadrants = [];
+    for (const [x, y] of [[0, 0], [w, 0], [0, h], [w, h]]) {
+      const data = cx.getImageData(x, y, w, h).data;
+      let visible = 0, hash = 2166136261;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 0) visible++;
+        for (let channel = 0; channel < 4; channel++) hash = Math.imul(hash ^ data[i + channel], 16777619) >>> 0;
+      }
+      quadrants.push({ visible, hash });
+    }
+    return {
+      source: img.src, width: canvas.width, height: canvas.height,
+      quadrants, size: css.backgroundSize, rendering: css.imageRendering,
+      position: css.backgroundPosition,
+      box: el.getBoundingClientRect().toJSON(),
+    };
+  });
+  assert.ok(stats.source, "Mascot atlas must actually load");
+  assert.equal(new URL(stats.source).origin, localOrigin, "Raster asset stays bundled locally");
+  assert.ok(stats.width >= 128 && stats.height >= 128 && stats.width % 2 === 0 && stats.height % 2 === 0,
+    "The 2x2 atlas must decode to even dimensions");
+  assert.ok(stats.quadrants.every((q) => q.visible > 0), "All four poses must contain visible pixels");
+  assert.ok(stats.quadrants.every((q) => q.visible < stats.width * stats.height / 4),
+    "Each floating character frame must preserve some transparent background");
+  assert.equal(new Set(stats.quadrants.map((q) => q.hash)).size, 4, "All four assigned poses actually differ");
+  assert.ok(stats.size.includes("200%"), "Only one atlas cell is visible at a time");
+  assert.ok(stats.box.width > 0 && stats.box.height > 0, "Mascot has a rendered size");
+  return stats;
+}
+
 async function mascots(p) {
   await p.setViewportSize({ width: 1440, height: 900 });
   const buddy = p.locator(".core-mascot-dock .mascot-buddy");
@@ -237,7 +294,7 @@ async function mascots(p) {
   const skinRadio = (label) => skinMenu.getByRole("menuitemradio", { name: label, exact: true });
 
   await avatar.waitFor();
-  await assertEventually(p, () => buddy.getAttribute("data-skin").then((v) => v === "sentinel"), "Sentinela is the fresh default");
+  await assertEventually(p, () => buddy.getAttribute("data-skin").then((v) => v === "pixel"), "Pixel Art is the fresh default");
   await p.mouse.move(2, 2);
   await composer(p).focus();
   await assertEventually(p, () => buddy.locator(".mascot-pill").evaluate((el) => {
@@ -250,7 +307,7 @@ async function mascots(p) {
     input.x >= face.x + face.width || input.y >= face.y + face.height), "The pet must not cover the composer");
   await avatar.press("Shift+F10");
   await skinMenu.waitFor();
-  assert.equal(await skinRadio("Sentinela").getAttribute("aria-checked"), "true");
+  assert.equal(await skinRadio("Pixel Art").getAttribute("aria-checked"), "true");
   assert.equal(await skinMenu.getByRole("menuitemradio").count(), 4);
   await checkFit(p, skinMenu, "Skin menu stays inside viewport");
   await proof(p, "JARVIS-06-mascotes-menu.png");
@@ -258,18 +315,33 @@ async function mascots(p) {
   await hidden(skinMenu);
   await waitForFocus(p, avatar);
 
-  for (const [label, id] of [["Órbita", "orbital"], ["Vesper", "vesper"], ["Clássico", "classic"], ["Sentinela", "sentinel"]]) {
+  const atlasURLs = new Set();
+  for (const [label, id] of SKINS) {
     await avatar.click({ button: "right" });
     await skinRadio(label).click();
     await hidden(skinMenu);
     assert.equal(await buddy.getAttribute("data-skin"), id);
-    await (id === "classic" ? avatar.locator("canvas") : avatar.locator(`svg[data-skin="${id}"]`)).waitFor();
+    if (id === "classic") {
+      const canvas = avatar.locator("canvas");
+      await canvas.waitFor();
+      await assertEventually(p, () => canvas.evaluate((el) => {
+        const cx = el.getContext("2d");
+        const pixels = cx.getImageData(0, 0, el.width, el.height).data;
+        return pixels.some((value, index) => index % 4 === 3 && value > 0);
+      }), "The optional Classic sprite actually draws a frame");
+    } else {
+      const stats = await atlasStats(sprite(avatar, id));
+      atlasURLs.add(stats.source);
+      if (id === "pixel") assert.equal(stats.rendering, "pixelated", "Pixel Art must use nearest-neighbour rendering in the app");
+      console.log(`ATLAS ${id}: ${stats.width}×${stats.height}, all four unique non-empty poses`);
+    }
     await waitForFocus(p, avatar);
   }
+  assert.equal(atlasURLs.size, 3, "Distinct art directions must use distinct bundled atlases");
   await avatar.click({ button: "right" });
-  await skinRadio("Órbita").click();
+  await skinRadio("Holograma").click();
   await p.reload();
-  await assertEventually(p, () => buddy.getAttribute("data-skin").then((v) => v === "orbital"), "Selection persists after reload");
+  await assertEventually(p, () => buddy.getAttribute("data-skin").then((v) => v === "hologram"), "Selection persists after reload");
   await avatar.click();
   await buddy.locator(".mascot-bubble").waitFor();
   await avatar.focus();
@@ -292,16 +364,58 @@ async function mascots(p) {
   await exact(p, "Fechar ajustes").click();
   await avatar.waitFor();
 
-  // Exercise the separate mascot renderer without implying a Windows run.
+  // Real same-origin browser documents must synchronize choices, not merely
+  // respond to a fabricated StorageEvent. This is still not native WebView2.
   const mascotUrl = new URL("?window=mascot", url);
+  const detached = await p.context().newPage();
+  try {
+    await detached.setViewportSize({ width: 264, height: 272 });
+    await detached.emulateMedia({ reducedMotion: "reduce" });
+    await detached.goto(mascotUrl.href);
+    const detachedBuddy = detached.locator(".mascot-window-stage .mascot-buddy");
+    await detached.locator(".mascot-window-stage .mascot-buddy[data-skin=hologram]").waitFor();
+    const detachedAvatar = exact(detached, "Interagir com o mascote J.A.R.V.I.S.");
+    await detachedAvatar.click({ button: "right" });
+    await detached.getByRole("menuitemradio", { name: "Robô 3D", exact: true }).click();
+    await assertEventually(p, () => buddy.getAttribute("data-skin").then((v) => v === "robot-3d"),
+      "Selecting in a real second browser document updates the app");
+    await p.bringToFront();
+    await avatar.click({ button: "right" });
+    await skinRadio("Holograma").click();
+    await assertEventually(detached, () => detachedBuddy.getAttribute("data-skin").then((v) => v === "hologram"),
+      "Selecting in the app updates the second browser document");
+  } finally {
+    await detached.close();
+    await p.bringToFront();
+  }
+
+  // Exercise the separate mascot renderer without implying a Windows run.
   await p.setViewportSize({ width: 420, height: 480 });
   await p.goto(mascotUrl.href);
-  await p.locator(".mascot-window-stage .mascot-buddy[data-skin=orbital]").waitFor();
+  await p.locator(".mascot-window-stage .mascot-buddy[data-skin=hologram]").waitFor();
   await avatar.click({ button: "right" });
   await checkFit(p, skinMenu, "Floating mascot selector fits the compact window");
   await proof(p, "JARVIS-07-mascotes-janela-renderizador.png");
   await p.keyboard.press("Escape");
-  console.log("PASS mascot browser renderer: four art selections, keyboard menu/focus, reaction, persistence and disable, no permanent idle toolbar; standalone renderer (not Windows).");
+
+  // Migration from all previously rejected variants; the classic remains a valid choice.
+  for (const old of ["sentinel", "orbital", "vesper", "unknown"]) {
+    await p.evaluate(({ key, old }) => localStorage.setItem(key, old), { key: SKIN_KEY, old });
+    await p.reload();
+    await p.locator(".mascot-window-stage .mascot-buddy[data-skin=pixel]").waitFor();
+    await assertEventually(p, () => p.evaluate((key) => localStorage.getItem(key) === "pixel", SKIN_KEY),
+      "Rejected skin setting is actually migrated to Pixel Art");
+  }
+  await p.evaluate((key) => localStorage.setItem(key, "classic"), SKIN_KEY);
+  await p.reload();
+  await p.locator(".mascot-window-stage .mascot-buddy[data-skin=classic]").waitFor();
+  await avatar.locator("canvas").waitFor();
+
+  // Restore the approved default after migration tests.
+  await p.evaluate((key) => localStorage.setItem(key, "pixel"), SKIN_KEY);
+  await p.reload();
+  await p.locator(".mascot-window-stage .mascot-buddy[data-skin=pixel]").waitFor();
+  console.log("PASS mascot browser renderer: three decoded atlases (four unique poses each) plus Classic, keyboard menu/focus, reaction, migration, persistence and disable, no permanent toolbar (not Windows).");
 }
 
 // Exercise the desktop path with a browser-only mocked Tauri IPC boundary.
@@ -356,6 +470,10 @@ function installMockIpc() {
         if (result === "delay") return new Promise((resolve) => real.set(sent.length, resolve));
         if (result === "reject") throw new Error("mock network failure");
         return result;
+      }
+      if (command === "mascot_action") {
+        sent.push({ command, action: args.action });
+        return;
       }
       if (command === "open_native_browser_window") {
         sent.push({ command, url: args.url });
@@ -513,6 +631,112 @@ async function nativePath(p) {
   console.log("PASS mocked desktop IPC: real frontend routing, no provider, literal text and URL validation, empty/error, voice dispatch, stale reply cancellation, child WebView hide/resume + focus. No Rust/Windows claim.");
 }
 
+async function nativeMascotPath(p) {
+  // Same production UI entry point, in exactly the logical size of the
+  // desktop pet window. The state stream and IPC remain controlled mocks.
+  await p.setViewportSize({ width: 264, height: 272 });
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  await p.goto(new URL("?window=mascot", url).href);
+  const buddy = p.locator(".mascot-window-stage .mascot-buddy");
+  const avatar = exact(p, "Interagir com o mascote J.A.R.V.I.S.");
+  const skinMenu = p.getByRole("menu", { name: "Menu rápido do mascote" });
+  await buddy.waitFor();
+  await avatar.waitFor();
+
+  const emit = (mode, extra = {}) => p.evaluate((payload) =>
+    window.__QA_CONTEXT__.emit("jarvis:mascot-state", payload),
+    { mode, speaking: false, theme: "cyan", reduced: false, reaction: null, ...extra });
+  const expectMode = async (id, mode, pose) => {
+    const art = sprite(avatar, id);
+    await assertEventually(p, async () =>
+      await art.getAttribute("data-mode") === mode &&
+      (!pose || await art.getAttribute("data-pose") === pose),
+      `Actual event updates ${id} to mode ${mode} / pose ${pose ?? "(any)"}`);
+    return art;
+  };
+  const animationState = (art) => art.evaluate((el) => {
+    const list = [el, ...el.querySelectorAll("*")].flatMap((node) =>
+      getComputedStyle(node).animationName.split(", ").filter((name) => name !== "none"));
+    for (const pseudo of ["::before", "::after"]) {
+      list.push(...getComputedStyle(el, pseudo).animationName.split(", ").filter((name) => name !== "none"));
+    }
+    return list;
+  });
+
+  for (const [label, id] of SKINS.filter(([, id]) => id !== "classic")) {
+    await avatar.click({ button: "right" });
+    await skinMenu.getByRole("menuitemradio", { name: label, exact: true }).click();
+    await hidden(skinMenu);
+    await p.mouse.move(1, 1);
+    await avatar.blur();
+    await emit("idle", { reduced: true });
+    const idle = await expectMode(id, "idle", "idle");
+    const start = await atlasStats(idle);
+    await checkFit(p, idle, `Actual ${id} pet artwork fits 264×272`);
+    if (id === "pixel") assert.equal(start.rendering, "pixelated", "Pixel art remains sharp in the compact renderer");
+    await proof(p, `JARVIS-mascote-${id}.png`, true);
+
+    await emit("listening");
+    const listening = await expectMode(id, "listening", "listening");
+    const receive = await animationState(listening);
+    const listenPosition = await listening.evaluate((el) => getComputedStyle(el).backgroundPosition);
+    assert.notEqual(listenPosition, start.position, "Listening selects another atlas cell");
+    assert.ok(receive.length > 0, "Listening is visibly animated when motion is on");
+
+    await emit("thinking");
+    const thinking = await expectMode(id, "thinking", "thinking");
+    const thinkPosition = await thinking.evaluate((el) => getComputedStyle(el).backgroundPosition);
+    const thinkAnimations = await animationState(thinking);
+    assert.ok(thinkAnimations.length > 0, "Thinking has its own animation");
+    assert.notEqual(thinkPosition, listenPosition);
+    assert.notDeepEqual(thinkAnimations, receive, "Different actual modes use distinct motion");
+
+    await emit("responding", { speaking: true });
+    const speaking = await expectMode(id, "responding", "delighted");
+    assert.equal(await speaking.getAttribute("data-talking"), "true", "Speech event reaches the sprite");
+
+    await emit("alert");
+    const alert = await expectMode(id, "alert", "listening");
+    assert.equal(await alert.getAttribute("data-alert"), "true", "Alert event reaches the display");
+
+    await emit("idle", { reaction: "cheer" });
+    const delighted = await expectMode(id, "idle", "delighted");
+    assert.equal(await delighted.getAttribute("data-reaction"), "cheer");
+    const delightedPosition = await delighted.evaluate((el) => getComputedStyle(el).backgroundPosition);
+    assert.equal(new Set([start.position, listenPosition, thinkPosition, delightedPosition]).size, 4,
+      "Every pose selects a unique atlas quadrant");
+    assert.ok((await animationState(delighted)).length > 0, "Completion reaction animates");
+
+    await emit("thinking", { reduced: true });
+    const reduced = await expectMode(id, "thinking", "thinking");
+    await assertEventually(p, () => animationState(reduced).then((animations) => animations.length === 0),
+      "Reduced-motion event suppresses nonessential animation");
+    console.log(`PASS live UI events (mock IPC): ${label} idle/listening/thinking/responding/alert/completion, unique poses and reduced motion; full standalone capture.`);
+  }
+
+  // The detached pet must still be able to send existing action requests.
+  await emit("idle", { reduced: true });
+  await avatar.focus();
+  await buddy.getByRole("button", { name: "Nova conversa rápida" }).click();
+  assert.deepEqual((await calls(p)).at(-1), { command: "mascot_action", action: "open_chat" });
+  await emit("listening", { reduced: true });
+  await buddy.getByRole("button", { name: "Ativar microfone pelo mascote" }).click();
+  assert.deepEqual((await calls(p)).at(-1), { command: "mascot_action", action: "listen" });
+
+  // A main-window change should be reflected in the detached window.
+  await p.evaluate(({ key, next }) => {
+    const old = localStorage.getItem(key);
+    localStorage.setItem(key, next);
+    window.dispatchEvent(new StorageEvent("storage", { key, oldValue: old, newValue: next, storageArea: localStorage }));
+  }, { key: SKIN_KEY, next: "robot-3d" });
+  await assertEventually(p, () => buddy.getAttribute("data-skin").then((v) => v === "robot-3d"), "Storage change updates the detached pet");
+  await p.evaluate(({ key, next }) => {
+    localStorage.setItem(key, next);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: next, storageArea: localStorage }));
+  }, { key: SKIN_KEY, next: "pixel" });
+  await assertEventually(p, () => buddy.getAttribute("data-skin").then((v) => v === "pixel"), "Pixel default restored");
+}
+
 try {
   const chromiumPath = process.env.JARVIS_TEST_CHROMIUM;
   const args = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"];
@@ -541,6 +765,7 @@ try {
     void record.dismiss();
   });
   await nativePath(nativePage);
+  await nativeMascotPath(nativePage);
   assert.deepEqual([...external], [], "No fixture network calls");
   assert.deepEqual(errors, [], "No uncaught page errors");
   console.log("PASS contextual integration; no external requests or page errors. Captures:", output);

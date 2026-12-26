@@ -14,16 +14,25 @@ import {
   VolumeX,
 } from "lucide-react";
 import mascotSheetUrl from "./assets/mascot-sheet.png";
-import { MascotArt, MASCOT_SKINS, type MascotSkin } from "./MascotArt";
+import { DEFAULT_MASCOT_SKIN, isMascotSkin, MascotArt, MASCOT_ATLASES, MASCOT_SKINS, type MascotSkin } from "./MascotArt";
 import "./mascot.css";
 
 const SKIN_KEY = "jarvis.mascot.skin";
-function getSkin(): MascotSkin {
+const SKIN_CHANNEL = "jarvis.mascot.skin.v2";
+
+function readStoredSkin(): MascotSkin | null {
   try {
     const current = localStorage.getItem(SKIN_KEY);
-    if (MASCOT_SKINS.some((skin) => skin.id === current)) return current as MascotSkin;
-  } catch { /* storage unavailable */ }
-  return "sentinel";
+    return isMascotSkin(current) ? current : null;
+  } catch { return null; }
+}
+
+function persistSkin(skin: MascotSkin) {
+  try { localStorage.setItem(SKIN_KEY, skin); } catch { /* current window still works */ }
+}
+
+function getSkin(): MascotSkin {
+  return readStoredSkin() ?? DEFAULT_MASCOT_SKIN;
 }
 import { mascotAction, onMascotState, type MascotActionKind } from "./bridge";
 import type { CoreState } from "./rhythm";
@@ -81,6 +90,7 @@ export function MascotBuddy({
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [skin, setSkin] = useState<MascotSkin>(getSkin);
+  const skinChannel = useRef<BroadcastChannel | null>(null);
   const avatarRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [reaction, setReaction] = useState<"wave" | "cheer" | "alert" | null>(null);
@@ -119,28 +129,70 @@ export function MascotBuddy({
   }, [skin]);
 
   useEffect(() => {
-    const change = (event: StorageEvent) => {
-      if (event.key === SKIN_KEY) setSkin(getSkin());
+    // Migrate the rejected vector IDs (and unknown or missing choices) once.
+    // The previous Clássico preference stays valid; no other setting changes.
+    const stored = readStoredSkin();
+    if (stored) setSkin(stored);
+    else persistSkin(DEFAULT_MASCOT_SKIN);
+
+    const refresh = () => {
+      const latest = readStoredSkin();
+      if (latest) setSkin(latest);
     };
-    window.addEventListener("storage", change);
-    return () => window.removeEventListener("storage", change);
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key === SKIN_KEY || event.key === null) {
+        setSkin(getSkin());
+      }
+    };
+    const visibilityChanged = () => {
+      if (!document.hidden) refresh();
+    };
+
+    // The app and detached mascot share the same origin. The storage event is
+    // authoritative; the channel gives immediate updates in live windows.
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(SKIN_CHANNEL);
+      channel.onmessage = ({ data }) => {
+        if (!isMascotSkin(data)) return;
+        persistSkin(data);
+        setSkin(data);
+      };
+      skinChannel.current = channel;
+    } catch { /* storage/focus synchronization remains available */ }
+
+    window.addEventListener("storage", storageChanged);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", visibilityChanged);
+
+    // Warm the tiny atlases so the menu and first interaction do not flicker.
+    const preloads = Object.values(MASCOT_ATLASES).map((url) => {
+      const img = new Image();
+      img.src = url;
+      return img;
+    });
+    return () => {
+      window.removeEventListener("storage", storageChanged);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      channel?.close();
+      skinChannel.current = null;
+      preloads.length = 0;
+    };
   }, []);
 
   function selectSkin(next: MascotSkin) {
     setSkin(next);
-    try { localStorage.setItem(SKIN_KEY, next); } catch { /* storage unavailable */ }
+    persistSkin(next);
+    try { skinChannel.current?.postMessage(next); } catch { /* storage event fallback */ }
     setMenuOpen(false);
     avatarRef.current?.focus();
   }
 
-  // Clear initial startup wave/bubble smoothly
-  useEffect(() => {
-    reactionTimerRef.current = window.setTimeout(() => setReaction(null), 1700);
-    bubbleTimerRef.current = window.setTimeout(() => setBubble(null), 3200);
-    return () => {
-      clearTimeout(reactionTimerRef.current);
-      clearTimeout(bubbleTimerRef.current);
-    };
+  // Keep idle clean; timers only exist in response to actual actions/events.
+  useEffect(() => () => {
+    clearTimeout(reactionTimerRef.current);
+    clearTimeout(bubbleTimerRef.current);
   }, []);
 
   // Sync live speech bubbles from main J.A.R.V.I.S. window

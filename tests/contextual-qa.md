@@ -28,9 +28,18 @@ que nunca entra no código ou no zip de dados de teste.
   diferentes, pedido combinado em um único painel, foco, Escape, menu, modo
   imersivo, tela 1024×768 e movimento reduzido. Com os dados fictícios da
   prévia, nenhum endereço externo deve ser requisitado.
-- **Mascotes:** Sentinela, Órbita e Vesper mais Clássico; menu por teclado e por
-  clique direito, troca, reação, persistência, opção de ocultar e renderizador
-  separado. Os botões não formam uma barra permanente em repouso.
+- **Mascotes:** Robô 3D, Holograma e Pixel Art (novo padrão), mais Clássico.
+  Os três novos atlas são realmente decodificados, com quatro quadrantes
+  distintos e não vazios. Pixel Art usa renderização pixelada sem suavização;
+  menu por teclado e clique direito, troca, reação, persistência, migração
+  das antigas opções rejeitadas, opção de ocultar e renderizador separado.
+  Os botões não formam uma barra permanente em repouso. No renderer de
+  264×272 px lógicos, o evento IPC simulado percorre repouso, escuta, reflexão,
+  fala, alerta, conclusão e movimento reduzido para cada aparência; testa
+  também comandos existentes do mascote e sincronização da escolha nos
+  dois sentidos entre dois documentos reais no mesmo navegador, além do
+  evento de armazenamento controlado. Capturas são do renderer real em Chromium,
+  não da janela WebView2 instalada.
 - **Caminho desktop em teste controlado:** Chromium com IPC Tauri simulado,
   usado para comprovar roteamento do frontend, carregamento, vazio, falha,
   retorno atrasado, voz simulada, validação e abertura explícita de fonte,

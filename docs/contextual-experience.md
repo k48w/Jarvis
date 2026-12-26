@@ -18,7 +18,7 @@ Os pedidos mistos, perguntas gerais e comandos que exigem outras ações continu
 
 **Notificações:** dados do próprio Jarvis (timers ativos/concluídos da sessão, estado de agentes e últimos disparos de rotinas). Não é uma central de notificações do Windows, e não inclui mensagens de outros aplicativos. Os detalhes privados não são encaminhados ao modelo. Na prévia web, dados ilustrativos são rotulados como simulação e não substituem dados reais em caso de erro no desktop.
 
-**Mascotes:** Sentinela, Órbita e Vesper são novos estilos vetoriais animados por estado. O visual Clássico continua disponível. A escolha é persistida localmente; os controles ficam sob demanda. A opção de ocultar o mascote permanece disponível.
+**Mascotes:** Pixel Art (padrão), Robô 3D e Holograma são os três personagens aprovados, com quatro poses de arte originais para repouso, escuta, pensamento e reação alegre. O visual Clássico continua disponível. As transições e movimentos respondem aos estados do Jarvis e respeitam movimento reduzido. A escolha é persistida localmente e sincronizada entre janelas quando o armazenamento local é compartilhado; os controles ficam sob demanda. O mascote pode ser ocultado.
 
 ## Verificação
 
