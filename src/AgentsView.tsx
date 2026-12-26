@@ -139,7 +139,7 @@ export function AgentsView({
   agents: AgentRun[];
   preview: boolean;
   error: string | null;
-  onLaunch: (role: AgentRole, name: string, task: string) => Promise<void>;
+  onLaunch: (role: AgentRole, name: string, task: string) => Promise<string>;
   onCancel: (id: string) => Promise<void>;
   onRemove: (id: string) => void;
   onSendToCore: (agent: AgentRun) => void;
@@ -160,7 +160,7 @@ export function AgentsView({
     return () => clearInterval(id);
   }, [hasRunning]);
 
-  // Auto-select newest agent when a new one appears
+  // Unsolicited background launches should not take over the detail view.
   useEffect(() => {
     if (agents.length > 0 && !agents.some((a) => a.id === selectedId)) {
       setSelectedId(agents[0].id);
@@ -178,7 +178,8 @@ export function AgentsView({
     if (!clean || launching) return;
     setLaunching(true);
     try {
-      await onLaunch(selectedRole, activePreset.name, clean);
+      const missionId = await onLaunch(selectedRole, activePreset.name, clean);
+      setSelectedId(missionId);
       setTaskInput(current => current.trim() === clean ? "" : current);
     } catch {
       // The parent workspace displays the error; retain the editable mission.
@@ -301,6 +302,7 @@ export function AgentsView({
               return (
                 <button
                   key={agent.id}
+                  aria-current={isSelected ? "true" : undefined}
                   type="button"
                   className={`ag-rail-item status-${agent.status} ${isSelected ? "selected" : ""}`}
                   onClick={() => setSelectedId(agent.id)}

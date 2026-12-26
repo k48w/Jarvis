@@ -1056,6 +1056,7 @@ function App() {
           ...prev,
         ];
       });
+      return agentId;
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
       throw err;
