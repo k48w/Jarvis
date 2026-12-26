@@ -32,15 +32,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use url::Url;
+pub use crate::asset_url::validate_release_asset_url;
 
 const GITHUB_RELEASE_API: &str = "https://api.github.com/repos/k48w/Jarvis/releases/latest";
-const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
-    "github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-];
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResult {
@@ -96,32 +90,6 @@ pub fn compare_semver(current: &str, latest: &str) -> Ordering {
         }
     }
     Ordering::Equal
-}
-
-/// Garante que o download do instalador só ocorra a partir do repositório oficial no GitHub via HTTPS.
-pub fn validate_release_asset_url(raw_url: &str) -> Result<Url, String> {
-    let parsed =
-        Url::parse(raw_url.trim()).map_err(|e| format!("URL de atualização inválida: {e}"))?;
-    if parsed.scheme() != "https" {
-        return Err("O download de atualização exige HTTPS.".to_string());
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "URL de atualização sem host válido.".to_string())?
-        .to_ascii_lowercase();
-    if !ALLOWED_DOWNLOAD_HOSTS.contains(&host.as_str()) {
-        return Err(format!(
-            "Host '{}' não autorizado para download de atualização.",
-            host
-        ));
-    }
-    if host == "github.com" && !parsed.path().starts_with("/k48w/Jarvis/releases/download/") {
-        return Err(
-            "O instalador deve pertencer exclusivamente a github.com/k48w/Jarvis/releases."
-                .to_string(),
-        );
-    }
-    Ok(parsed)
 }
 
 pub fn sanitize_installer_filename(raw_name: &str) -> String {

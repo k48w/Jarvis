@@ -43,6 +43,7 @@ mod routines;
 mod state;
 mod storage;
 mod sensitive;
+mod asset_url;
 mod provider;
 mod stream;
 mod tool_input;
