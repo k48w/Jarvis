@@ -29,6 +29,7 @@ mod browser;
 mod clipboard_history;
 mod companion;
 mod config;
+mod context;
 mod copilot;
 mod google_oauth;
 mod knowledge;
@@ -636,6 +637,18 @@ async fn resolve_tool_approval(
         );
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn get_context_snapshot(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    kind: context::ContextKind,
+) -> Result<context::ContextPayload, String> {
+    if window.label() != "main" {
+        return Err("Contexto disponível apenas na janela principal do Jarvis.".to_string());
+    }
+    Ok(context::get_context_payload(state.inner().as_ref(), kind).await)
 }
 
 #[tauri::command]
@@ -1899,6 +1912,7 @@ fn main() {
             send_message,
             cancel_chat,
             resolve_tool_approval,
+            get_context_snapshot,
             list_active_timers,
             cancel_timer,
             list_elevenlabs_voices,

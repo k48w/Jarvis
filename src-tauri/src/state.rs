@@ -9,7 +9,7 @@
 use crate::config::AppConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{oneshot, watch, Mutex, RwLock};
@@ -20,6 +20,13 @@ pub struct ActiveTimer {
     pub label: String,
     pub ends_at: String,
     pub total_seconds: u64,
+}
+
+// Bounded in-memory history: no new storage of private reminder labels.
+pub struct FinishedTimer {
+    pub id: String,
+    pub label: String,
+    pub finished_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +60,7 @@ pub struct AppState {
     pub agent_runs: Mutex<Vec<AgentRunSnapshot>>,
     pub pending_approvals: Mutex<HashMap<String, PendingApprovalEntry>>,
     pub timers: Mutex<HashMap<String, TimerHandle>>,
+    pub finished_timers: Mutex<VecDeque<FinishedTimer>>,
     pub mcp_cache: std::sync::Arc<crate::mcp::McpRuntimeCache>,
     pub quitting: AtomicBool,
 }
@@ -75,6 +83,7 @@ impl AppState {
             agent_runs: Mutex::new(Vec::new()),
             pending_approvals: Mutex::new(HashMap::new()),
             timers: Mutex::new(HashMap::new()),
+            finished_timers: Mutex::new(VecDeque::new()),
             mcp_cache: std::sync::Arc::new(crate::mcp::McpRuntimeCache::default()),
             quitting: AtomicBool::new(false),
         })
@@ -183,6 +192,19 @@ impl AppState {
         let mut out: Vec<ActiveTimer> = map.values().map(|h| h.info.clone()).collect();
         out.sort_by(|a, b| a.ends_at.cmp(&b.ends_at));
         out
+    }
+
+    pub async fn record_finished_timer(&self, id: &str, label: &str) {
+        const HISTORY_CAPACITY: usize = 16;
+        let mut history = self.finished_timers.lock().await;
+        if history.len() >= HISTORY_CAPACITY {
+            history.pop_front();
+        }
+        history.push_back(FinishedTimer {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            finished_at: chrono::Utc::now().to_rfc3339(),
+        });
     }
 
     pub async fn cancel_timer_by_id(&self, id: &str) -> bool {

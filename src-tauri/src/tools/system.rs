@@ -405,6 +405,7 @@ pub(crate) async fn run_set_timer(
                 let still_active = timers.remove(&timer_id).is_some();
                 drop(timers);
                 if still_active {
+                    state_clone.record_finished_timer(&timer_id, &timer_label).await;
                     let _ = app_clone.emit("jarvis:timer-fired", json!({
                         "id": timer_id,
                         "label": timer_label,

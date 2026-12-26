@@ -7,6 +7,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { sanitizeContextPayload, type ContextKind, type ContextPayload } from "./context-contract";
 
 export type Provider = "chatgpt" | "gemini" | "local";
 export type GeminiAuthMode = "apikey" | "oauth";
@@ -487,6 +488,21 @@ export async function testConnection(): Promise<ConnectionTestResult> {
     message: "Teste de conexão disponível no app desktop J.A.R.V.I.S.",
     latencyMs: 0,
   };
+}
+
+/**
+ * Native data is read only from the dedicated command. Browser fixtures load
+ * on demand and are never allowed to fill in for a failed native request.
+ */
+export async function getContextSnapshot(kind: ContextKind): Promise<ContextPayload> {
+  const raw: unknown = isTauri
+    ? await invoke<unknown>("get_context_snapshot", { kind })
+    : (await import("./context-preview")).contextPreview(kind);
+  const payload = sanitizeContextPayload(raw, { kind, simulated: !isTauri });
+  if (!payload || payload.status === "loading") {
+    throw new Error("A central recebeu dados em um formato inesperado.");
+  }
+  return payload;
 }
 
 export async function updateGlobalShortcut(shortcut: string): Promise<AppConfig> {

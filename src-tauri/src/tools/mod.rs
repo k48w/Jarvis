@@ -54,7 +54,8 @@ pub use system::is_dangerous_command;
 use system::{format_datetime, launch_application, read_system_status_blocking, run_powershell};
 pub(crate) use system::{run_set_timer, send_media_key, set_windows_volume_blocking};
 #[cfg(test)]
-use web::{is_blocked_ip, parse_duckduckgo_html, validate_http_url};
+use web::{is_blocked_ip, validate_http_url};
+pub(crate) use web::{decode_html_entities, parse_duckduckgo_html, strip_html_tags};
 use web::{run_fetch_webpage, run_web_search};
 pub use web::{safe_fetch_url, validate_public_http_url};
 

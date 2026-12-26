@@ -11,10 +11,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Aperture,
   ArrowUp,
-  ArrowUpRight,
-  Calculator,
+  Bell,
   ClipboardPaste,
   Clock,
   FileCode2,
@@ -27,7 +25,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Square,
-  Timer,
   Upload,
   X,
   Zap,
@@ -36,6 +33,8 @@ import "@fontsource-variable/space-grotesk";
 import Stage, { type VisualTheme } from "./Stage";
 import { HudOverlay, VoiceSpectrum } from "./HudOverlay";
 import { ResponseCard } from "./ResponseCard";
+import { ContextSurface } from "./ContextSurface";
+import { classifyContextRequests, contextTitle, type ContextKind, type ContextPayload } from "./context-contract";
 import { AgentsView, type AgentRun } from "./AgentsView";
 import { BrowserView } from "./BrowserView";
 import { CommandPalette } from "./CommandPalette";
@@ -62,6 +61,7 @@ import {
   emptyGoogleAuthStatus,
   getChatgptAuthStatus,
   getConfig,
+  getContextSnapshot,
   getConversation,
   getFullscreen,
   getGoogleAuthStatus,
@@ -180,6 +180,13 @@ const permissionLabels: Record<PermissionMode, string> = {
   auto: "Permissão Total",
   review: "Revisão Auto",
   safe: "Só Conversa",
+};
+
+type ContextSession = {
+  requestId: number;
+  kinds: ContextKind[];
+  activeKind: ContextKind;
+  results: Partial<Record<ContextKind, ContextPayload>>;
 };
 
 function readLs(key: string) {
@@ -354,7 +361,9 @@ function App() {
   const [muted, setMuted] = useState(() => readLs("muted") === "true");
   const [audioError, setAudioError] = useState(false);
 
-  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("core");
+  const [workspaceView, setWorkspaceViewState] = useState<WorkspaceView>("core");
+  const [chromeOverlayOpen, setChromeOverlayOpen] = useState(false);
+  const [contextSession, setContextSession] = useState<ContextSession | null>(null);
   const [agents, setAgents] = useState<AgentRun[]>([]);
   const [fileDiffs, setFileDiffs] = useState<FileDiffRecord[]>([]);
   const [terminalSessions, setTerminalSessions] = useState<TerminalSession[]>(
@@ -385,6 +394,8 @@ function App() {
   const speechRef = useRef<SpeechQueue | null>(null);
   const micRef = useRef<MicRecorder | null>(null);
   const nativeMicRecordingRef = useRef(false);
+  const nativeMicStartRef = useRef<Promise<void> | null>(null);
+  const discardingMicRef = useRef(false);
   const browserSpeechRef = useRef<{ stop: () => void } | null>(null);
   const wakeMonitorRef = useRef<WakeWordMonitor | null>(null);
   const wakeGenRef = useRef(0);
@@ -409,6 +420,9 @@ function App() {
   const respondingModeRef = useRef<"responding" | "alert">("responding");
   const attachedImageRef = useRef<AttachedImage | null>(null);
   const attachedFilesRef = useRef<AttachedFile[]>([]);
+  const workspaceViewRef = useRef<WorkspaceView>("core");
+  const contextRequestRef = useRef(0);
+  const contextOpenRef = useRef(false);
 
   modeRef.current = mode;
   activeConvIdRef.current = activeConvId;
@@ -445,6 +459,7 @@ function App() {
         configRef.current.hands_free_mode &&
         handsFreeSessionRef.current &&
         !isStreamingRef.current &&
+        !contextOpenRef.current &&
         !speechRef.current?.isActive() &&
         modeRef.current !== "listening" &&
         modeRef.current !== "thinking"
@@ -649,6 +664,7 @@ function App() {
   }
 
   async function loadConversation(id: string) {
+    dismissContext();
     const conv = await getConversation(id);
     setActiveConvId(conv.id);
     activeConvIdRef.current = conv.id;
@@ -659,6 +675,7 @@ function App() {
   }
 
   async function startNewConversation(projectId?: string | null) {
+    dismissContext();
     if (isStreamingRef.current) await stopAll();
     const conv = await createConversation(undefined, projectId ?? null);
     setActiveConvId(conv.id);
@@ -684,6 +701,7 @@ function App() {
   }
 
   async function stopAll() {
+    dismissContext();
     clearIdleTimer();
     window.clearTimeout(handsFreeTimerRef.current);
     handsFreeSessionRef.current = false;
@@ -701,11 +719,80 @@ function App() {
     activate("idle");
   }
 
+  function dismissContext(resumeHandsFree = false) {
+    if (!contextOpenRef.current) return;
+    contextOpenRef.current = false;
+    contextRequestRef.current += 1;
+    setContextSession(null);
+    if (resumeHandsFree) scheduleHandsFreeReopen();
+  }
+
+  function setWorkspaceView(next: WorkspaceView | ((current: WorkspaceView) => WorkspaceView)) {
+    const current = workspaceViewRef.current;
+    const view = typeof next === "function" ? next(current) : next;
+    if (view !== current) dismissContext();
+    workspaceViewRef.current = view;
+    setWorkspaceViewState(view);
+  }
+
+  function openContext(kinds: ContextKind[], fromMic: boolean) {
+    const requestId = ++contextRequestRef.current;
+    const conversationId = activeConvIdRef.current;
+    const activeKind = kinds[0];
+    if (!activeKind) return;
+    contextOpenRef.current = true;
+    window.clearTimeout(handsFreeTimerRef.current);
+    setDrawer("none");
+    setPaletteOpen(false);
+    setIsDragOver(false);
+    setErrorBanner(null);
+    getSpeechQueue().stop();
+    // A typed utility can also arrive while the microphone is listening.
+    // Discard that unrelated capture instead of transcribing into a new turn.
+    const recognition = browserSpeechRef.current;
+    browserSpeechRef.current = null;
+    recognition?.stop();
+    const recorder = micRef.current;
+    micRef.current = null;
+    if (recorder) void recorder.stop().catch(() => {});
+    if (nativeMicRecordingRef.current) {
+      nativeMicRecordingRef.current = false;
+      discardingMicRef.current = true;
+      void (nativeMicStartRef.current ?? Promise.resolve()).catch(() => {})
+        .then(() => stopNativeMicRecording()).catch(() => {})
+        .finally(() => { discardingMicRef.current = false; });
+    }
+    notifyMascot(null);
+    if (fromMic) {
+      activate("responding", { suppressLoop: true });
+      scheduleIdle(900);
+    } else {
+      activate("idle");
+    }
+    setContextSession({ requestId, kinds, activeKind, results: {} });
+
+    // Deliberate one-shot utilities: no text from the model or a tool result
+    // is reinterpreted as instructions, and no private alert goes to the LLM.
+    for (const kind of kinds) {
+      void getContextSnapshot(kind).catch((): ContextPayload => ({
+        kind, title: contextTitle(kind), items: [], status: "error", simulated: !isTauri,
+        message: "Não consegui carregar agora. Feche o painel e tente de novo.",
+      })).then((result) => {
+        if (contextRequestRef.current !== requestId ||
+          (conversationId && activeConvIdRef.current !== conversationId)) return;
+        setContextSession((session) => session?.requestId === requestId
+          ? { ...session, results: { ...session.results, [kind]: result } }
+          : session);
+      });
+    }
+  }
+
   async function submitText(
     rawText?: string,
     fromMic = false,
     allowFromThinking = false,
     explicitImage?: { base64: string; mimeType: string } | null,
+    source: "interaction" | "background" = "interaction",
   ) {
     const baseText = (rawText ?? draft).trim();
     const pendingImg =
@@ -731,6 +818,16 @@ function App() {
     if (fromMic && configRef.current.hands_free_mode) {
       handsFreeSessionRef.current = true;
     }
+
+    const kinds = source === "interaction" && !pendingImg && pendingFiles.length === 0
+      ? classifyContextRequests(baseText)
+      : [];
+    if (kinds.length > 0) {
+      if (rawText === undefined) setDraft("");
+      openContext(kinds, fromMic);
+      return;
+    }
+    if (source === "interaction") dismissContext();
 
     let finalText = baseText || "Analise o anexo enviado.";
     if (baseText.startsWith("/")) {
@@ -923,12 +1020,11 @@ function App() {
   }
 
   async function toggleListen() {
-    if (isStreamingRef.current || modeRef.current === "thinking") return;
+    if (isStreamingRef.current || modeRef.current === "thinking" || contextOpenRef.current || discardingMicRef.current) return;
 
     if (modeRef.current === "listening") {
       if (browserSpeechRef.current) {
         browserSpeechRef.current.stop();
-        browserSpeechRef.current = null;
       } else {
         await finishMicRecording();
       }
@@ -960,6 +1056,7 @@ function App() {
       browserSpeechRef.current = session;
       try {
         const text = await session.promise;
+        if (browserSpeechRef.current !== session) return;
         browserSpeechRef.current = null;
         if (text) {
           await submitText(text, true);
@@ -967,6 +1064,7 @@ function App() {
           activate("idle");
         }
       } catch (err) {
+        if (browserSpeechRef.current !== session) return;
         browserSpeechRef.current = null;
         setErrorBanner(err instanceof Error ? err.message : String(err));
         activate("idle");
@@ -985,10 +1083,14 @@ function App() {
     activate("listening");
 
     if (isTauri) {
+      let starting: Promise<void> | null = null;
       try {
         nativeMicRecordingRef.current = true;
-        await startNativeMicRecording(cfg.auto_listen_vad, cfg.mic_device_id);
+        starting = startNativeMicRecording(cfg.auto_listen_vad, cfg.mic_device_id);
+        nativeMicStartRef.current = starting;
+        await starting;
       } catch (err) {
+        if (!nativeMicRecordingRef.current) return;
         nativeMicRecordingRef.current = false;
         setErrorBanner(
           err instanceof Error
@@ -996,6 +1098,8 @@ function App() {
             : "Microfone indisponível.",
         );
         activate("idle");
+      } finally {
+        if (nativeMicStartRef.current === starting) nativeMicStartRef.current = null;
       }
       return;
     }
@@ -1181,11 +1285,12 @@ function App() {
     speechRef.current?.setLevel(volume, muted);
   }, [volume, muted]);
 
+  const contextOpen = contextSession !== null;
   useEffect(() => {
-    if (workspaceView !== "browser" || drawer !== "none" || immersive) {
+    if (workspaceView !== "browser" || drawer !== "none" || immersive || contextOpen || chromeOverlayOpen || paletteOpen) {
       void browserSetVisible(false).catch(() => {});
     }
-  }, [workspaceView, drawer, immersive]);
+  }, [workspaceView, drawer, immersive, contextOpen, chromeOverlayOpen, paletteOpen]);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -1248,7 +1353,7 @@ function App() {
       useCloudVad: false,
       deviceId: config.mic_device_id,
       onWake: (inlineCommand) => {
-        if (isStreamingRef.current || modeRef.current === "thinking") return;
+        if (isStreamingRef.current || modeRef.current === "thinking" || contextOpenRef.current) return;
         notifyMascot(
           inlineCommand ? `Ouvido: "${inlineCommand}"` : "Estou ouvindo, senhor!",
           "cheer",
@@ -1278,12 +1383,12 @@ function App() {
   }, [config.wake_word_enabled, config.mic_device_id]);
 
   useEffect(() => {
-    const busyVoice = mode !== "idle" || isStreaming || isSpeaking;
+    const busyVoice = mode !== "idle" || isStreaming || isSpeaking || contextOpen;
     wakeMonitorRef.current?.setPaused(busyVoice);
     if (isTauri) {
       void setNativeWakePaused(busyVoice).catch(() => {});
     }
-  }, [mode, isStreaming, isSpeaking]);
+  }, [mode, isStreaming, isSpeaking, contextOpen]);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -1316,6 +1421,7 @@ function App() {
     track(
       onMicError((err) => {
         nativeMicRecordingRef.current = false;
+        if (contextOpenRef.current || discardingMicRef.current) return;
         setErrorBanner(err);
         activate("idle");
       }),
@@ -1329,7 +1435,7 @@ function App() {
 
     track(
       onWakeTriggered(({ command }) => {
-        if (isStreamingRef.current || modeRef.current === "thinking") return;
+        if (isStreamingRef.current || modeRef.current === "thinking" || contextOpenRef.current) return;
         notifyMascot(
           command ? `Ouvido: "${command}"` : "Estou ouvindo, senhor!",
           "cheer",
@@ -1747,7 +1853,7 @@ function App() {
         notifyMascot(`⏰ Rotina automática: ${ev.name}`, "cheer");
         void listRoutines().then(setRoutines).catch(() => {});
         if (!isStreamingRef.current) {
-          void submitText(ev.prompt, false);
+          void submitText(ev.prompt, false, false, null, "background");
         }
       }),
     );
@@ -1762,7 +1868,7 @@ function App() {
           void submitText(ev.prompt, false, false, {
             base64: ev.imageBase64,
             mimeType: ev.mimeType,
-          });
+          }, "background");
         }
       }),
     );
@@ -1771,6 +1877,7 @@ function App() {
       onCompanionSync((ev) => {
         const targetId = ev.conversationId;
         if (targetId && targetId !== activeConvIdRef.current) {
+          dismissContext();
           setActiveConvId(targetId);
           activeConvIdRef.current = targetId;
         }
@@ -1801,6 +1908,7 @@ function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (contextOpenRef.current) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
@@ -1822,6 +1930,8 @@ function App() {
 
   useEffect(
     () => () => {
+      contextRequestRef.current += 1;
+      contextOpenRef.current = false;
       clearIdleTimer();
       window.clearTimeout(handsFreeTimerRef.current);
       window.clearTimeout(mascotClearTimerRef.current);
@@ -1855,10 +1965,18 @@ function App() {
     !muted;
 
   const quickPrompts = [
-    { label: "Pesquisar notícias", prompt: "Notícias de hoje", icon: Newspaper },
-    { label: "Marcar um timer", prompt: "Timer de 5 minutos", icon: Timer },
-    { label: "Abrir calculadora", prompt: "Abrir calculadora", icon: Calculator },
+    { label: "Notícias de hoje", prompt: "Notícias de hoje", icon: Newspaper },
+    { label: "Notificações", prompt: "Notificações", icon: Bell },
   ];
+  const contextPayload: ContextPayload | null = contextSession
+    ? contextSession.results[contextSession.activeKind] ?? {
+        kind: contextSession.activeKind,
+        title: contextTitle(contextSession.activeKind),
+        status: "loading",
+        items: [],
+        simulated: !isTauri,
+      }
+    : null;
   const outgoingText = outgoing?.conversationId === activeConvId ? outgoing.text : "";
   const hasThread = messages.length > 0 || !!outgoingText || isStreaming;
   const currentTitle = conversations.find((c) => c.id === activeConvId)?.title ?? "";
@@ -1904,11 +2022,12 @@ function App() {
       data-theme={theme}
       className={`jarvis-cockpit ${immersive ? "immersive" : ""} ${!isTauri ? "web-preview" : ""}`}
       data-view={workspaceView}
+      data-context-open={contextOpen || undefined}
       data-reduced={reduced || undefined}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes("Files")) {
           e.preventDefault();
-          setIsDragOver(true);
+          if (!contextOpen) setIsDragOver(true);
         }
       }}
       onDragLeave={(e) => {
@@ -1919,7 +2038,7 @@ function App() {
       onDrop={(e) => {
         e.preventDefault();
         setIsDragOver(false);
-        if (e.dataTransfer?.files?.length) {
+        if (!contextOpen && e.dataTransfer?.files?.length) {
           void handleAttachFiles(e.dataTransfer.files);
         }
       }}
@@ -1944,6 +2063,7 @@ function App() {
         title={currentTitle}
         recent={conversations.filter((c) => c.message_count > 0).slice(0, 5)}
         activeConversationId={activeConvId}
+        onOverlayChange={setChromeOverlayOpen}
         onSelectConversation={(id) => {
           setDrawer("none");
           setWorkspaceView("core");
@@ -1979,6 +2099,7 @@ function App() {
         }}
         onCloseBrowser={handleCloseBrowserPanel}
         onLanding={() => {
+          dismissContext();
           try {
             window.history.replaceState(null, "", window.location.pathname);
           } catch {
@@ -2198,7 +2319,7 @@ function App() {
           <BrowserView
             initialUrl={browserUrl}
             initialTitle={browserTitle}
-            obscured={drawer !== "none" || immersive}
+            obscured={drawer !== "none" || immersive || contextOpen || chromeOverlayOpen || paletteOpen}
             mode={mode}
             statusText={statusLabel[mode]}
             messages={messages}
@@ -2249,17 +2370,13 @@ function App() {
                 </div>
               ) : (
                 <div className="console-welcome">
-                  <div className="welcome-mark"><Aperture aria-hidden="true" /></div>
-                  <div className="console-kicker">01 / CONVERSA</div>
-                  <h1>O que vamos<br />fazer agora?</h1>
-                  <p>Escreva um comando, envie um arquivo ou abra uma conversa por voz.</p>
+                  <h1>Pronto para ajudar.</h1>
                   <div className="welcome-prompts" aria-label="Sugestões rápidas">
-                    <span className="console-kicker">PARA COMEÇAR</span>
                     <div>
                       {quickPrompts.map(({ label, prompt, icon: Icon }) => (
                         <button key={prompt} type="button" className="welcome-prompt"
-                          onClick={() => { setDraft(prompt); inputRef.current?.focus(); }}>
-                          <Icon aria-hidden="true" /><span>{label}</span><ArrowUpRight aria-hidden="true" />
+                          disabled={busy} onClick={() => void submitText(prompt)}>
+                          <Icon aria-hidden="true" /><span>{label}</span>
                         </button>
                       ))}
                     </div>
@@ -2764,6 +2881,15 @@ function App() {
         }}
         onToggleFullscreen={() => void handleToggleFullscreen()}
         onOpenSettings={() => setDrawer("settings")}
+      />
+
+      <ContextSurface
+        payload={contextPayload}
+        kinds={contextSession?.kinds}
+        onSelectKind={(kind) => setContextSession((session) => session?.kinds.includes(kind)
+          ? { ...session, activeKind: kind }
+          : session)}
+        onClose={() => dismissContext(true)}
       />
 
       {audioError && <output>Áudio indisponível nesta sessão.</output>}

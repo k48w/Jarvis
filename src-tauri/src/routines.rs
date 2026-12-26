@@ -201,6 +201,27 @@ pub fn list_routines(data_dir: &Path) -> Result<Vec<RoutineItem>, String> {
     Ok(serde_json::from_str(&raw).unwrap_or_default())
 }
 
+// The contextual snapshot must distinguish unreadable or corrupt local
+// storage from a genuine empty routine history. Leave the legacy list API
+// unchanged for the existing editor and scheduler.
+pub(crate) fn list_routines_for_context(data_dir: &Path) -> Result<Vec<RoutineItem>, String> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let file = match fs::File::open(routines_path(data_dir)) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("Não foi possível ler as rotinas.".to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Não foi possível ler as rotinas.".to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Arquivo de rotinas muito grande.".to_string());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Arquivo de rotinas inválido.".to_string())
+}
+
 fn persist_routines(data_dir: &Path, items: &[RoutineItem]) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(items)
         .map_err(|e| format!("Falha ao serializar rotinas: {e}"))?;

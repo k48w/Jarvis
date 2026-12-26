@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AudioLines,
+  Check,
+  X,
   Eye,
   EyeOff,
   MessageSquare,
@@ -12,6 +14,17 @@ import {
   VolumeX,
 } from "lucide-react";
 import mascotSheetUrl from "./assets/mascot-sheet.png";
+import { MascotArt, MASCOT_SKINS, type MascotSkin } from "./MascotArt";
+import "./mascot.css";
+
+const SKIN_KEY = "jarvis.mascot.skin";
+function getSkin(): MascotSkin {
+  try {
+    const current = localStorage.getItem(SKIN_KEY);
+    if (MASCOT_SKINS.some((skin) => skin.id === current)) return current as MascotSkin;
+  } catch { /* storage unavailable */ }
+  return "sentinel";
+}
 import { mascotAction, onMascotState, type MascotActionKind } from "./bridge";
 import type { CoreState } from "./rhythm";
 import type { VisualTheme } from "./Stage";
@@ -67,8 +80,11 @@ export function MascotBuddy({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [reaction, setReaction] = useState<"wave" | "cheer" | "alert" | null>("wave");
-  const [bubble, setBubble] = useState<string | null>("Olá, senhor!");
+  const [skin, setSkin] = useState<MascotSkin>(getSkin);
+  const avatarRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [reaction, setReaction] = useState<"wave" | "cheer" | "alert" | null>(null);
+  const [bubble, setBubble] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const lastActivityRef = useRef(Date.now());
   const reactionTimerRef = useRef(0);
@@ -88,6 +104,8 @@ export function MascotBuddy({
 
   // Load sprite sheet once
   useEffect(() => {
+    if (skin !== "classic") return;
+    setLoaded(false);
     const img = new Image();
     img.src = mascotSheetUrl;
     img.onload = () => {
@@ -95,9 +113,25 @@ export function MascotBuddy({
       setLoaded(true);
     };
     return () => {
+      img.onload = null;
       imgRef.current = null;
     };
+  }, [skin]);
+
+  useEffect(() => {
+    const change = (event: StorageEvent) => {
+      if (event.key === SKIN_KEY) setSkin(getSkin());
+    };
+    window.addEventListener("storage", change);
+    return () => window.removeEventListener("storage", change);
   }, []);
+
+  function selectSkin(next: MascotSkin) {
+    setSkin(next);
+    try { localStorage.setItem(SKIN_KEY, next); } catch { /* storage unavailable */ }
+    setMenuOpen(false);
+    avatarRef.current?.focus();
+  }
 
   // Clear initial startup wave/bubble smoothly
   useEffect(() => {
@@ -134,11 +168,11 @@ export function MascotBuddy({
   useEffect(() => {
     if (!menuOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") { setMenuOpen(false); avatarRef.current?.focus(); }
     };
     const onDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      if (!target?.closest(".mascot-menu")) {
+      if (!menuRef.current?.contains(target) && !avatarRef.current?.contains(target)) {
         setMenuOpen(false);
       }
     };
@@ -227,7 +261,7 @@ export function MascotBuddy({
 
   // Smooth DPR-aware canvas sprite loop
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || skin !== "classic") return;
     const canvas = canvasRef.current;
     const img = imgRef.current;
     if (!canvas || !img) return;
@@ -313,19 +347,33 @@ export function MascotBuddy({
 
     raf = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(raf);
-  }, [loaded, audioLevel]);
+  }, [loaded, audioLevel, skin]);
 
   const isListening = mode === "listening";
   const isAlert = mode === "alert" || reaction === "alert";
 
   return (
     <div
-      className={`mascot-buddy state-${mode}${isListening ? " listening" : ""}${isAlert ? " alert-glow" : ""}`}
+      className={`mascot-buddy mascot-redesign state-${mode}${isListening ? " listening" : ""}${isAlert ? " alert-glow" : ""}`}
+      data-skin={skin}
+      data-reduced={reduced || undefined}
+      data-menu-open={menuOpen || undefined}
       aria-label="Mascote J.A.R.V.I.S."
       onContextMenu={handleContextMenu}
     >
       {menuOpen && (
-        <div className="mascot-menu" role="menu" aria-label="Menu rápido do mascote">
+        <div ref={menuRef} className="mascot-menu" role="menu" aria-label="Menu rápido do mascote">
+          <div className="pet-menu-head"><span>Aparência</span><button type="button" aria-label="Fechar menu do mascote" role="menuitem" onClick={() => { setMenuOpen(false); avatarRef.current?.focus(); }}><X /></button></div>
+          <div className="pet-skin-grid" role="group" aria-label="Visual do mascote">
+            {MASCOT_SKINS.map((entry) => (
+              <button type="button" role="menuitemradio" key={entry.id} aria-label={entry.label}
+                aria-checked={skin === entry.id} onClick={() => selectSkin(entry.id)}>
+                {entry.id === "classic" ? <Palette aria-hidden="true" /> : <MascotArt skin={entry.id} mode="idle" speaking={false} reduced={true} reaction={null} />}
+                <span>{entry.label}</span>{skin === entry.id && <Check className="pet-selected-check" />}
+              </button>
+            ))}
+          </div>
+          <div className="pet-menu-divider" />
           <button type="button" role="menuitem" onClick={() => runMenuAction("see_screen")}>
             <Eye /> Ver tela agora
           </button>
@@ -365,6 +413,9 @@ export function MascotBuddy({
       <button
         type="button"
         className="mascot-avatar-btn"
+        ref={avatarRef}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
         aria-label="Interagir com o mascote J.A.R.V.I.S."
         title={
           draggableWindow
@@ -375,18 +426,22 @@ export function MascotBuddy({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onClick={handleMascotClick}
+        onKeyDown={(event) => {
+          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+            event.preventDefault();
+            setMenuOpen((open) => !open);
+          }
+        }}
         onMouseEnter={() => {
           lastActivityRef.current = Date.now();
         }}
       >
         <span className="mascot-halo-glow" aria-hidden="true" />
-        <canvas
-          ref={canvasRef}
-          className="mascot-canvas"
-          width={92}
-          height={92}
-          aria-hidden="true"
-        />
+        {skin === "classic" ? (
+          <canvas ref={canvasRef} className="mascot-canvas" width={92} height={92} aria-hidden="true" />
+        ) : (
+          <MascotArt skin={skin} mode={mode} speaking={speaking} reaction={reaction} reduced={reduced} />
+        )}
       </button>
 
       <div className="mascot-pill" role="group" aria-label="Ações rápidas do mascote">

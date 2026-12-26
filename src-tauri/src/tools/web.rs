@@ -133,7 +133,7 @@ pub async fn safe_fetch_url(
     Err("Muitos redirecionamentos HTTP.".to_string())
 }
 
-fn decode_html_entities(s: &str) -> String {
+pub(crate) fn decode_html_entities(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
@@ -143,7 +143,7 @@ fn decode_html_entities(s: &str) -> String {
         .replace("&nbsp;", " ")
 }
 
-fn strip_html_tags(s: &str) -> String {
+pub(crate) fn strip_html_tags(s: &str) -> String {
     static RE_TAG: OnceLock<Regex> = OnceLock::new();
     static RE_WS: OnceLock<Regex> = OnceLock::new();
     let re_tag = RE_TAG.get_or_init(|| Regex::new(r"(?s)<[^>]+>").expect("valid tag regex"));

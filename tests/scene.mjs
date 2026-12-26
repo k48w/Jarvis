@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, realpath } from "node:fs/promises";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 
@@ -9,6 +11,10 @@ export async function verifyAssistant(
 ) {
   const main = page.getByRole("main");
   const button = (name) => page.getByRole("button", { name, exact: true });
+  const navigate = async (name) => {
+    await button("Abrir navegação").click();
+    await button(name).click();
+  };
   const state = (name) =>
     main.and(page.locator(`[data-state="${name}"]`)).waitFor();
   const message = page.getByRole("textbox", { name: "Mensagem", exact: true });
@@ -32,7 +38,7 @@ export async function verifyAssistant(
   await message.waitFor();
 
   // History and persistent Memory drawer checks
-  await button("Histórico da conversa").click();
+  await navigate("Histórico da conversa");
   await page.getByRole("log", { name: "Histórico da conversa" }).waitFor();
   await page.getByRole("tab", { name: /^Memória/ }).click();
   const memInput = page.getByRole("textbox", { name: "Nova memória", exact: true });
@@ -56,7 +62,7 @@ export async function verifyAssistant(
   assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
 
-  await button("Ajustes").click();
+  await navigate("Ajustes");
 
   await page.getByRole("tab", { name: "IA", exact: true }).click();
   const providerSelect = page.getByRole("combobox", { name: "Provedor de IA" });
@@ -88,7 +94,7 @@ export async function verifyAssistant(
   await page.reload();
   await state("idle");
 
-  await button("Ajustes").click();
+  await navigate("Ajustes");
   await page.getByRole("tab", { name: "Sistema", exact: true }).click();
   assert.equal(
     await page.getByRole("combobox", { name: "Modo de permissão" }).inputValue(),
@@ -102,38 +108,43 @@ export async function verifyAssistant(
   assert.ok(await page.getByLabel("Reduzir movimento").isChecked());
   await button("Fechar ajustes").click();
 
-  // Agents is a permanent workspace; contextual browser remains unavailable when closed.
-  await button("Agentes").click();
+  // Agents remains reachable through the compact navigation.
+  await navigate("Agentes");
   await page.getByRole("heading", { name: "Central de agentes" }).waitFor();
-  await button("Conversa").click();
+  await navigate("Conversa");
   await message.waitFor();
-  assert.equal(await page.getByRole("button", { name: "Navegador", exact: true }).count(), 0);
+  await button("Abrir navegação").click();
+  assert.equal(await button("Navegador").count(), 0);
+  await button("Fechar navegação").click();
 
   if (!options.isDesktop) {
     // Trigger contextual browser split-pane via chat (Codex-style)
     await message.fill("abre o navegador embutido");
     await button("Enviar").click();
     await page.getByRole("textbox", { name: "Barra de endereço" }).waitFor();
+    await button("Abrir navegação").click();
     await button("Navegador").waitFor();
+    await button("Fechar navegação").click();
     await page.waitForTimeout(350);
-    await page.screenshot({ path: "docs/assistant-browser.png" });
+    await page.screenshot({ path: path.join(path.dirname(screenshotPath), "assistant-browser.png") });
 
     // Close browser tab and verify it vanishes cleanly
     await button("Fechar navegador").click();
     await message.waitFor();
+    await button("Abrir navegação").click();
     assert.equal(await button("Navegador").count(), 0);
+    await button("Fechar navegação").click();
 
     // Trigger an agent via chat and inspect the mission in its permanent workspace.
     await state("idle");
     await message.fill("crie um agente para pesquisar IA");
     await button("Enviar").click();
-    await button("Agentes").waitFor();
-    await button("Agentes").click();
+    await navigate("Agentes");
     await page.getByRole("heading", { name: "Central de agentes" }).waitFor();
     await page.getByText("Concluído", { exact: true }).first().waitFor();
     await page.waitForTimeout(200);
-    await page.screenshot({ path: "docs/assistant-agents.png" });
-    await button("Conversa").click();
+    await page.screenshot({ path: path.join(path.dirname(screenshotPath), "assistant-agents.png") });
+    await navigate("Conversa");
     await message.waitFor();
   }
 
@@ -141,16 +152,24 @@ export async function verifyAssistant(
 }
 
 async function runBrowserTest() {
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    server: { port: 0, host: "127.0.0.1" },
-  });
+  const { createServer, preview } = await import("vite");
+  const production = process.env.JARVIS_TEST_PRODUCTION === "1";
+  const server = production
+    ? await preview({
+      build: { outDir: process.env.JARVIS_DIST_DIR || "dist" },
+      preview: { port: 0, host: "127.0.0.1" },
+    })
+    : await createServer({
+      server: { port: 0, host: "127.0.0.1", fs: { allow: [process.cwd(), await realpath("node_modules")] } },
+    });
   let browser;
   try {
-    await server.listen();
+    if (!production) await server.listen();
+    const executablePath = process.env.JARVIS_TEST_CHROMIUM;
     browser = await chromium.launch({
-      channel: "chrome",
-      args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+      ...(executablePath ? { executablePath } : { channel: "chrome" }),
+      args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+        ...(executablePath ? ["--no-sandbox", "--disable-dev-shm-usage", "--single-process"] : [])],
     });
     const page = await browser.newPage({
       viewport: { width: 1280, height: 720 },
@@ -162,18 +181,30 @@ async function runBrowserTest() {
         errors.push(msg.text());
       }
     });
-    await page.goto(server.resolvedUrls.local[0]);
+    const base = server.resolvedUrls.local[0];
+    await page.route("**/*", (route) => {
+      const requestUrl = new URL(route.request().url());
+      if (requestUrl.origin === new URL(base).origin || requestUrl.protocol === "data:") return route.continue();
+      if (route.request().resourceType() === "document") {
+        return route.fulfill({ contentType: "text/html", body: "<title>Página de teste local</title><p>Prévia de navegação</p>" });
+      }
+      return route.abort();
+    });
+    await page.goto(base);
     await page
-      .getByRole("heading", { name: /É um copiloto vivo no seu Windows/i })
+      .getByRole("heading", { name: /O assistente nativo do Windows para/i })
       .waitFor();
     await page
-      .getByRole("button", { name: /Abrir Simulador 3D ao Vivo/i })
+      .getByRole("button", { name: /Abrir prévia interativa/i })
       .click();
-    await verifyAssistant(page, "docs/assistant.png", { isDesktop: false });
+    const screenshotDir = process.env.JARVIS_SCREENSHOTS ?? "docs";
+    await mkdir(screenshotDir, { recursive: true });
+    await verifyAssistant(page, path.join(screenshotDir, "assistant.png"), { isDesktop: false });
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
-    await server.close();
+    if (production) await new Promise((resolve, reject) => server.httpServer.close((e) => e ? reject(e) : resolve()));
+    else await server.close();
   }
 }
 
