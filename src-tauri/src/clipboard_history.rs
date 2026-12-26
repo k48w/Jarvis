@@ -91,35 +91,7 @@ impl ClipboardHistoryState {
 }
 
 /// Filtra chaves de API, tokens Bearer/JWT, chaves privadas PEM e prováveis senhas de 1 linha.
-pub fn looks_like_secret(text: &str) -> bool {
-    let t = text.trim();
-    if t.contains("-----BEGIN ")
-        || t.contains("PRIVATE KEY")
-        || t.starts_with("sk-")
-        || t.starts_with("ghp_")
-        || t.starts_with("gho_")
-        || t.starts_with("github_pat_")
-        || t.starts_with("AIza")
-        || t.starts_with("AKIA")
-        || t.starts_with("xoxb-")
-        || t.starts_with("xoxp-")
-        || t.starts_with("Bearer ")
-        || t.starts_with("eyJ")
-    {
-        return true;
-    }
-    // Linha única sem espaços, entre 16 e 128 chars, misturando letras, números e símbolos (cara de senha/token)
-    if !t.contains('\n') && !t.contains(' ') && (16..=128).contains(&t.len()) {
-        let has_upper = t.chars().any(|c| c.is_ascii_uppercase());
-        let has_lower = t.chars().any(|c| c.is_ascii_lowercase());
-        let has_digit = t.chars().any(|c| c.is_ascii_digit());
-        let has_symbol = t.chars().any(|c| !c.is_ascii_alphanumeric());
-        if has_upper && has_lower && has_digit && has_symbol && !t.starts_with("http") {
-            return true;
-        }
-    }
-    false
-}
+pub use crate::sensitive::looks_like_secret;
 
 pub fn classify_snippet(text: &str) -> &'static str {
     let lower = text.to_ascii_lowercase();
