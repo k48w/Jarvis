@@ -1,0 +1,24 @@
+.turn-activity {
+  max-width:100%; text-align:left; font-size:14px; line-height:1.45;
+  color:#d7ecf6; white-space:normal; margin:0 0 14px;
+  & summary {
+    display:flex; align-items:center; gap:9px; min-height:32px;
+    cursor:pointer; color:#96e5ff; list-style:none; width:fit-content; max-width:100%;
+    & span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    &::after { content:""; width:6px; height:6px; border-right:1px solid; border-bottom:1px solid; transform:rotate(45deg); margin:-3px 6px 0 2px }
+    & small { color:#ffbf9e; font-size:12px; white-space:nowrap }
+    &:hover { color:white }
+  }
+  &[open] summary::after { transform:rotate(225deg); margin-top:4px }
+  & ol { list-style:none; padding:0 8px 0 16px; margin:8px 0 0 7px; border-left:1px solid #365765; max-height:min(32vh,260px); overflow:auto; scrollbar-width:thin }
+  & li { color:#abe6db; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:2px 10px; align-items:center; padding:7px 0 }
+  & li[data-state=running] { color:#86defe }
+  & li:is([data-state=denied],[data-state=error],[data-state=failed]) { color:#ffc299 }
+  & strong { color:#e6f4fc; font-weight:500; overflow-wrap:anywhere }
+  & li small { color:inherit; font-size:12px }
+  & li p { grid-column:2/-1; margin:0; color:#aec3d0; font-size:13px; overflow-wrap:anywhere }
+  @media(max-width:530px) {
+    & li { grid-template-columns:auto minmax(0,1fr) }
+    & li small { grid-column:2 }
+  }
+}

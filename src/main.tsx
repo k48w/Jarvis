@@ -34,6 +34,7 @@ import {
 import "@fontsource-variable/space-grotesk";
 import Stage, { type VisualTheme } from "./Stage";
 import { HudOverlay } from "./HudOverlay";
+import { TurnActivity } from "./TurnActivity";
 import { ResponseCard } from "./ResponseCard";
 import { ContextSurface } from "./ContextSurface";
 import { classifyContextRequests, contextTitle, type ContextKind, type ContextPayload } from "./context-contract";
@@ -1700,18 +1701,15 @@ function App() {
           return [...prev, item];
         });
       } else if (ev.type === "tool_end") {
-        setLiveTools((prev) =>
-          prev.map((t) =>
-            t.id === ev.id
-              ? {
-                  ...t,
-                  title: ev.title,
-                  status: ev.status,
-                  summary: ev.summary,
-                }
-              : t,
-          ),
-        );
+        setLiveTools(prev => {
+          const result: ToolTrace = {
+            id: ev.id, name: ev.name, title: ev.title, status: ev.status, summary: ev.summary,
+          };
+          // A policy refusal can arrive before a start event.
+          return prev.some(t => t.id === ev.id)
+            ? prev.map(t => t.id === ev.id ? result : t)
+            : [...prev, result];
+        });
       } else if (ev.type === "mode") {
         if (ev.mode === "alert") {
           respondingModeRef.current = "alert";
@@ -2048,9 +2046,6 @@ function App() {
   const lastAssistant = [...messages]
     .reverse()
     .find((m) => m.role === "assistant");
-  const activeTool = liveTools.find((t) => t.status === "running");
-  const visibleTraces =
-    liveTools.length > 0 ? liveTools : (lastAssistant?.tool_events ?? []);
   const busy = isStreaming || mode === "thinking" || isSpeaking;
 
   const canReplayVoice =
@@ -2355,7 +2350,6 @@ function App() {
             <Stage state={mode} quality={quality} theme={theme} reduced={reduced} audioLevel={audioLevelRef} />
             <HudOverlay state={mode} immersive />
             <div className="core-viewport-tag"><span>CORE 01</span><span aria-hidden="true">+</span></div>
-            {activeTool && <div className="tool-live" title={activeTool.summary}>{activeTool.title}</div>}
           </CoreSidebar>
         )}
 
@@ -2501,7 +2495,7 @@ function App() {
                     message.role === "user" ? (
                       <article className="thread-user" key={message.id}><span>Você</span><p>{message.text}</p></article>
                     ) : (
-                      <ResponseCard key={message.id} text={message.text} streaming={false}
+                      <ResponseCard key={message.id} traces={message.tool_events} text={message.text} streaming={false}
                         speaking={isSpeaking && message.id === lastAssistant?.id && !streamingText}
                         canReplay={canReplayVoice} onReplay={() => handleReplayText(message.text)} />
                     )
@@ -2509,10 +2503,11 @@ function App() {
                   {outgoingText && !messages.some((m, index) => m.role === "user" && m.text === outgoingText && index > messages.findIndex((prev) => prev.id === outgoing?.afterId)) && (
                     <article className="thread-user"><span>Você</span><p>{outgoingText}</p></article>
                   )}
+                  {isStreaming && liveTools.length > 0 && <TurnActivity traces={liveTools} live />}
                   {streamingText ? (
                     <ResponseCard text={streamingText} interrupted={isStreaming ? undefined : interrupted} streaming={isStreaming} speaking={isSpeaking}
                       canReplay={false} onReplay={() => {}} />
-                  ) : isStreaming && <p className="thread-wait" role="status"><i />JARVIS está processando…</p>}
+                  ) : isStreaming && !liveTools.some(t => t.status === "running") && <p className="thread-wait" role="status"><i />JARVIS está processando…</p>}
                 </div>
               ) : (
                 <div className="console-welcome">
@@ -2634,16 +2629,6 @@ function App() {
                   </button>
                 </div>
               )}
-
-            {visibleTraces.length > 0 && (
-              <div className="tool-chips centered">
-                {visibleTraces.map((t) => (
-                  <span key={t.id} className={`tool-chip ${t.status}`}>
-                    {t.title}
-                  </span>
-                ))}
-              </div>
-            )}
 
             <div className="composer" data-expanded={!!attachedImage || attachedFiles.length > 0 || draft.includes("\n") || draft.length > 80 || undefined}>
               {(attachedImage || attachedFiles.length > 0) && (

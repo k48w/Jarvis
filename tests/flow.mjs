@@ -54,6 +54,32 @@ try {
   assert.match(await option.innerText(),/áudio/i);
   await search.press("Escape");
   await p.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Mensagem");
+  await send("Confira os dados do percurso e prepare o resumo.");
+  const actions=[
+    {id:"a",name:"read_file",title:"Ler percurso.txt",summary:"Dois trechos encontrados.",status:"done"},
+    {id:"b",name:"web_search",title:"Consultar a previsão",summary:"Fonte indisponível.",status:"error"},
+    {id:"c",name:"calculator",title:"Somar distâncias",summary:"12 + 8 = 20 km",status:"ok"},
+  ];
+  for (const action of actions) {
+    await emit({...action,type:"tool_start",summary:""});
+    if (action.id!=="c") await emit({...action,type:"tool_end"});
+  }
+  await p.getByText("Em execução",{exact:true}).waitFor();
+  await p.getByText("Fonte indisponível.",{exact:true}).waitFor();
+  await shot("02-execucao");
+  await emit({...actions[2],type:"tool_end"});
+  await done("O percurso soma **20 km**. Não consegui consultar a previsão.",actions);
+  await p.locator(".response-hud .turn-activity").waitFor();
+  assert.equal(await p.locator(".turn-activity[open]").count(),0);
+  await p.locator(".turn-activity summary").press("Enter");
+  await p.getByText("12 + 8 = 20 km",{exact:true}).waitFor();
+  await shot("03-resultado");
+  await send("Verifique o arquivo");
+  assert.equal(await p.locator(".turn-activity").count(),0);
+  await emit({...actions[0],type:"tool_end",status:"denied",summary:"Sem permissão."});
+  await p.getByText("Negada",{exact:true}).waitFor();
+  await btn("Interromper").click();
+  await p.locator(".turn-activity").waitFor({state:"detached"});
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();

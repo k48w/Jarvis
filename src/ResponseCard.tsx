@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { AudioLines, Check, Copy, Volume2 } from "lucide-react";
 import { safeContextUrl } from "./context-contract";
+import { TurnActivity } from "./TurnActivity";
+import type { ToolTrace } from "./bridge";
 import { readBlocks } from "./reading";
 
 function renderInline(line: string, keyPrefix: string): ReactNode[] {
@@ -110,16 +112,17 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({ text, streaming }: 
 });
 
 export function ResponseCard({
-  text, streaming, speaking, canReplay, onReplay, interrupted,
+  text, streaming, speaking, canReplay, onReplay, interrupted, traces,
 }: {
   text: string;
   streaming: boolean;
   speaking: boolean;
   canReplay: boolean;
   onReplay: () => void;
+  traces?: ToolTrace[];
   interrupted?: "cancelled" | "error";
 }) {
-  if (!text) return null;
+  if (!text && !traces?.length) return null;
   return (
     <div className="subtitle response-hud">
       <div className="response-hud-head">
@@ -136,6 +139,7 @@ export function ResponseCard({
           <CopyButton label="Copiar resposta" text={text} />
         </div>
       </div>
+      {traces && <TurnActivity traces={traces} />}
       <div className="response-body">
         <MarkdownBlocks text={text} streaming={streaming} />
       </div>
