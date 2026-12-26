@@ -1018,14 +1018,17 @@ function App() {
   }
 
   async function handleCancelAgent(id: string) {
-    await cancelAgentTask(id).catch(() => {});
-    setAgents((prev) =>
-      prev.map((a) =>
-        a.id === id && a.status === "running"
-          ? { ...a, status: "cancelled", finishedAt: Date.now() }
-          : a,
-      ),
-    );
+    const update = (stopping: boolean, stopError?: string) => {
+      setAgents(prev => prev.map(a => a.id === id && a.status === "running"
+        ? { ...a, stopping, stopError } : a));
+    };
+    update(true);
+    try {
+      await cancelAgentTask(id);
+      // Only the terminal event can distinguish a stop from a simultaneous completion.
+    } catch (error) {
+      update(false, String(error));
+    }
   }
 
   function handleRemoveAgent(id: string) {
@@ -1653,7 +1656,7 @@ function App() {
       if (ev.conversationId.startsWith("agent:")) {
         setAgents((prev) =>
           prev.map((a) => {
-            if (a.id !== ev.conversationId) return a;
+            if (a.id !== ev.conversationId || a.status !== "running") return a;
             if (ev.type === "delta") {
               return { ...a, output: a.output + ev.text };
             }

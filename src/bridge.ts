@@ -399,6 +399,7 @@ const BROWSER_CONVS_KEY = "jarvis:browser:convs";
 const BROWSER_MEM_KEY = "jarvis:browser:mem";
 const BROWSER_PROJ_KEY = "jarvis:browser:projects";
 let browserTimers: number[] = [];
+const agentTimers = new Map<string, number>();
 
 function lsRead<T>(key: string, fallback: T): T {
   try {
@@ -901,6 +902,7 @@ export async function startAgentTask(role: AgentRole, task: string, conversation
   const agentId = `agent:${crypto.randomUUID()}`;
   const previewReply = `**Prévia Web (${role})**\n\n- Missão recebida: *${task.trim()}*\n- No app desktop **J.A.R.V.I.S.**, este agente executa em paralelo com acesso às ferramentas reais do Windows e busca na web.`;
   const t = window.setTimeout(() => {
+    agentTimers.delete(agentId);
     emitBrowserEvent("jarvis:chat-event", {
       type: "delta",
       conversationId: agentId,
@@ -919,7 +921,7 @@ export async function startAgentTask(role: AgentRole, task: string, conversation
       },
     });
   }, 550);
-  browserTimers.push(t);
+  agentTimers.set(agentId, t);
   return agentId;
 }
 
@@ -927,6 +929,11 @@ export async function cancelAgentTask(agentId: string): Promise<void> {
   if (isTauri) {
     return invoke<void>("cancel_agent_task", { agentId });
   }
+  const timer = agentTimers.get(agentId);
+  if (timer === undefined) throw new Error("Esta missão já terminou.");
+  clearTimeout(timer);
+  agentTimers.delete(agentId);
+  emitBrowserEvent("jarvis:chat-event", { type: "cancelled", conversationId: agentId });
 }
 
 export async function captureScreen(): Promise<ScreenCapture> {

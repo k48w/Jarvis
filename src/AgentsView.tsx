@@ -31,6 +31,8 @@ export interface AgentRun {
   role: AgentRole;
   name: string;
   task: string;
+  stopping?: boolean;
+  stopError?: string;
   status: "running" | "done" | "error" | "cancelled";
   output: string;
   error?: string;
@@ -367,9 +369,10 @@ export function AgentsView({
                     <button
                       type="button"
                       className="ag-btn danger"
+                      disabled={activeAgent.stopping}
                       onClick={() => void onCancel(activeAgent.id)}
                     >
-                      <Square size={12} /> Parar
+                      <Square size={12} /> {activeAgent.stopping ? "Parando…" : "Parar"}
                     </button>
                   ) : (
                     <>
@@ -411,6 +414,8 @@ export function AgentsView({
                 </div>
               </div>
 
+              {activeAgent.status === "running" && activeAgent.stopError &&
+                <p role="alert" className="ag-launch-error">{activeAgent.stopError}</p>}
               <div className="ag-mission-box">
                 <span className="ag-mission-label">MISSÃO</span>
                 <p>{activeAgent.task}</p>

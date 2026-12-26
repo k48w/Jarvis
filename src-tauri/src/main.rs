@@ -1016,11 +1016,9 @@ async fn cancel_agent_task(
     state: State<'_, Arc<AppState>>,
     agent_id: String,
 ) -> Result<(), String> {
-    let mut map = state.agent_cancels.lock().await;
-    if let Some(tx) = map.remove(&agent_id) {
-        let _ = tx.send(true);
-    }
-    Ok(())
+    let map = state.agent_cancels.lock().await;
+    let tx = map.get(&agent_id).ok_or("Esta missão já terminou ou não está disponível.")?;
+    tx.send(true).map_err(|_| "Não foi possível sinalizar a interrupção.".to_owned())
 }
 
 #[tauri::command]
