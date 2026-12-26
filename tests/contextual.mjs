@@ -635,6 +635,7 @@ async function nativePath(p) {
   const voice = await opened(p, "notifications", /ready/);
   await voice.getByText("Timer de teste concluído", { exact: true }).waitFor();
   assert.match(await voice.getByRole("timer").innerText(), /^00:\d\d:\d\d$/);
+  await proof(p, "JARVIS-Nucleo-06-Timer-IPC.png");
   assert.equal(await voice.getAttribute("data-variant"), "priority", "A real important item changes notification composition");
   await dismissViaEscape(p, false);
   console.log("PASS empty/error handling and voice event routing.");

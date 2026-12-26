@@ -1,0 +1,169 @@
+/* Scope the choreography to Conversa. Keep a stable drawing buffer throughout. */
+#nucleus:not(.immersive) {
+  --travel: 680ms cubic-bezier(.2,.72,.18,1);
+  --orbit: translate(0,0) scale(1);
+  --command-zone: clamp(140px,21vh,202px);
+  --edge-gap: clamp(20px,4vh,44px);
+  background: #000;
+  & > .workspace, & > .cockpit-header { background: #000 }
+  & .chrome-title, & .hud-reticle { display:none }
+  & .chrome-brand-button { letter-spacing:.24em; color:#eef9ff }
+  & .cockpit-preview { background:transparent; border:0; color:#93adbf }
+  & .core-viewport {
+    inset:-34px 0 var(--command-zone);
+    width:auto; height:auto; opacity:1;
+    transform:var(--orbit);
+    transition:transform var(--travel);
+    mask-image:radial-gradient(ellipse 61% 65% at center,black 48%,transparent 100%);
+  }
+  & .core-viewport::after { background:linear-gradient(0deg,#000,transparent 15%,transparent 86%,#000) }
+  & .core-viewport .hud-vignette { opacity:.28 }
+  & .core-status-anchor {
+    top:auto; bottom:calc(var(--edge-gap) + 148px); left:50%;
+    transform:translateX(-50%);
+  }
+  & .core-status-trigger {
+    background:none; border:0; min-height:32px; text-transform:none;
+    font-size:12px; letter-spacing:.04em; color:#b3d4e3;
+  }
+  &[data-state="idle"] .core-status-trigger:not(:hover,:focus-visible,[aria-expanded=true]) span {
+    position:absolute; clip-path:inset(50%); width:1px; overflow:hidden;
+  }
+  & .core-mascot-dock { right:3vw; bottom:var(--edge-gap); opacity:1 }
+  & .conversation {
+    inset:0; pointer-events:none; background:none; border:0; box-shadow:none;
+    border-radius:0; overflow:visible; transition:none;
+  }
+  & .conversation-bottom {
+    padding:0 16px var(--edge-gap); overflow:auto; scrollbar-width:thin;
+    pointer-events:auto; width:min(78vw,810px); margin:0 auto;
+  }
+  & .conversation-bottom .composer { width:100% }
+  & .composer form {
+    flex-direction:row; align-items:center; gap:6px; padding:5px 10px 5px 22px;
+    border-radius:28px; border-color:#39788b85;
+    background:linear-gradient(168deg,#0a1821ed,#020a10ef);
+    box-shadow:inset 0 1px 10px #68dfff09;
+  }
+  & .conversation-bottom .composer textarea {
+    flex:1 1 auto; height:42px; padding:10px 0; font-size:15px;
+  }
+  & .console-form-footer { justify-content:flex-end }
+  & .console-composer-hint { display:none }
+  & .console-form-footer .send { border-radius:15px }
+  & .console-form-footer .attach-btn:not(:hover,:focus-visible) { color:#83a6b8 }
+  & .console-welcome h1 {
+    color:#f3fbff; font-size:clamp(23px,2.35vw,37px); font-weight:400;
+    letter-spacing:-.02em; margin:0 0 5px;
+  }
+  & .welcome-prompts { opacity:0; transition:opacity 180ms ease }
+  & .welcome-prompts:is(:hover,:focus-within), & .conversation:focus-within .welcome-prompts { opacity:1 }
+  & .welcome-prompt { background:transparent; border:0; color:#a6c9da; font-size:12px }
+  & .conversation-scroll.with-thread {
+    pointer-events:auto;
+    position:relative; margin:3vh 7vw 4vh 43vw; padding:14px 18px;
+    mask-image:linear-gradient(transparent,#000 14px,#000 calc(100% - 14px),transparent);
+    animation:read-in 480ms ease-out both;
+  }
+  & .console-thread { margin:auto 0; gap:20px; padding:18px 0; width:100% }
+  & .thread-user { margin:0; max-width:100%; width:auto }
+  & .thread-user span, & .response-tag { display:none }
+  & .thread-user p {
+    background:none; border:0; padding:0; color:#a1c6d9;
+    font-size:clamp(15px,1.35vw,20px); line-height:1.45;
+  }
+  & .console-thread .response-hud { display:flex; flex-direction:column; margin:0; padding:0 }
+  & .console-thread .response-hud-head { order:2; margin:9px 0 0; justify-content:flex-start }
+  & .console-thread .response-body {
+    font-size:clamp(17px,1.55vw,24px); line-height:1.55; color:#d6effb; letter-spacing:-.012em;
+  }
+  & .response-body p { font:inherit; color:inherit; margin:0 0 .65em }
+  & .response-hud:last-child .response-body p:only-child::first-line {
+    font-size:1.22em; color:white; font-weight:500;
+  }
+  & .nucleus-light {
+    position:fixed; inset:5vh auto auto 31vw; width:69vw; height:80vh;
+    color:var(--accent); opacity:0; pointer-events:none; transform-origin:0 50%;
+    transform:scale(.04,.05); transition:transform var(--travel),opacity 280ms;
+    mask-image:linear-gradient(90deg,black 70%,transparent);
+  }
+  & .conversation::after {
+    content:""; position:fixed; pointer-events:none; inset:37vh auto auto 23vw;
+    width:29vw; height:16vh; opacity:0; transition:opacity var(--travel);
+    background:radial-gradient(ellipse closest-side,rgba(var(--accent-rgb),.34),transparent);
+  }
+  &[data-context-open] .conversation::after { opacity:1 }
+  & .conversation::before {
+    content:""; pointer-events:none; position:fixed; top:28vh; left:22vw; width:40vw; height:34vh;
+    background:radial-gradient(ellipse closest-side,rgba(var(--accent-rgb),.17),transparent);
+    transition:opacity var(--travel),transform var(--travel); transform-origin:left; transform:scaleX(.1); opacity:0;
+  }
+  &[data-reading] {
+    --orbit:translate(-26vw,5vh) scale(.66);
+    & .core-status-anchor { left:24vw; bottom:18% }
+    & .conversation::before { opacity:1; transform:scaleX(1) }
+  }
+  &[data-speaking] .conversation::before, &[data-state="responding"] .conversation::before {
+    animation:light-breathe 2.2s ease-in-out infinite alternate;
+  }
+  &[data-state="listening"] .composer form { border-color:var(--accent); box-shadow:0 0 28px rgba(var(--accent-rgb),.18) }
+  &[data-context-open] {
+    & .nucleus-light { opacity:1; transform:scale(1) }
+    & .conversation-scroll, & .core-status-anchor { visibility:hidden }
+    & .core-mascot-dock { pointer-events:none }
+  }
+  & dialog.context-surface[open] {
+    inset:8vh 5vw 18vh 46vw; margin:auto 0; width:auto; max-width:none; height:fit-content;
+    max-height:60vh; background:transparent; border:none; box-shadow:none; border-radius:0;
+    animation:read-in 480ms ease-out both;
+  }
+  & dialog.context-surface::backdrop { background:transparent; animation:none }
+  & .context-surface[data-kind="notifications"][open] { animation:notice-in 450ms ease-out both }
+  & .context-heading { background:transparent; border:0; padding:8px 25px }
+  & .context-notification-list li[data-priority="important"] {
+    background:none; border:0; padding-left:0;
+  }
+  & .context-notification-list article, & .context-kind-switch { border-color:transparent }
+  & .context-notification-list article { padding-block:9px }
+  & .context-heading-icon, & .context-receiver { display:none }
+  & .context-heading h2 { font-size:clamp(24px,2.65vw,42px); font-weight:450; letter-spacing:-.025em }
+  & .context-eyebrow { color:var(--accent); letter-spacing:.2em }
+  & .context-news-lead h3 { font-size:clamp(19px,1.85vw,31px); font-weight:500; line-height:1.18 }
+  & .context-scroll { padding-bottom:8px }
+  & .context-notification-list h3 { font-size:clamp(16px,1.4vw,22px) }
+}
+@keyframes light-breathe { to { opacity:.48; transform:scale(.8,1.12) } }
+@keyframes read-in { from { opacity:0; transform:translateX(-20px) } }
+@keyframes notice-in { from { opacity:0; transform:translate(-12px,8px) } }
+@media(max-width:850px) {
+  #nucleus:not(.immersive) {
+    &[data-reading] { --orbit:translate(0,-17vh) scale(.42) }
+    &[data-reading] .core-status-anchor { top:6px; left:20px; bottom:auto; transform:none }
+    & .core-status-anchor { left:20px; transform:none }
+    & .core-details { left:0; top:100%; bottom:auto; transform:none; animation:none }
+    & .conversation-scroll.with-thread { margin:29vh 5vw 5vh; padding:12px }
+    & .conversation-bottom { width:100%; padding-inline:12px }
+    & .core-mascot-dock { bottom:calc(var(--edge-gap) + 58px); right:10px }
+    & .core-mascot-dock .mascot-bubble { display:none }
+    & .nucleus-light { inset:29vh auto auto 50%; width:54vh; height:116vw; translate:0 -50%; rotate:90deg; transform-origin:0 50% }
+    & dialog.context-surface[open] { inset:36vh 4vw 20vh; max-height:44vh; background:radial-gradient(ellipse,#02111aa8,transparent); border-radius:0 }
+    & .context-heading { padding:7px 14px }
+    & .context-heading h2 { font-size:20px }
+    & .context-eyebrow { letter-spacing:.04em }
+    & .conversation::after { inset:20vh auto auto 35vw; width:30vw }
+    & .conversation::before { left:0; width:100vw }
+  }
+}
+@media(max-height:580px) {
+  #nucleus:not(.immersive) {
+    & .core-status-anchor { top:4px; bottom:auto; left:20px; transform:none }
+    & .conversation-scroll.with-thread { margin-block:3vh }
+    & dialog.context-surface[open] { inset:5vh 3vw 6vh; max-height:89vh; background:#02111afc; border-radius:18px }
+  }
+}
+@media(hover:none) { #nucleus .welcome-prompts { opacity:1 } }
+@media(prefers-reduced-motion:reduce) {
+  #nucleus :is(.conversation,.core-sidebar,.context-surface),
+  #nucleus :is(.conversation,.core-sidebar,.context-surface) *,
+  #nucleus .conversation::before, #nucleus .conversation::after { transition:none!important; animation:none!important }
+}

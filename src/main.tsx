@@ -167,6 +167,8 @@ import {
 import { CoreSidebar, WorkspaceChrome, type WorkspaceView } from "./WorkspaceChrome";
 import "./style.css";
 import "./cockpit.css";
+import { Greeting, Projection } from "./Nucleus";
+import "./nucleus.css";
 
 const statusLabel: Record<CoreState, string> = {
   idle: "Em repouso",
@@ -2056,6 +2058,9 @@ function App() {
       data-theme={theme}
       className={`jarvis-cockpit ${immersive ? "immersive" : ""} ${!isTauri ? "web-preview" : ""}`}
       data-view={workspaceView}
+      id={workspaceView === "core" && !immersive ? "nucleus" : undefined}
+      data-reading={hasThread || contextOpen || undefined}
+      data-speaking={isSpeaking || undefined}
       data-context-open={contextOpen || undefined}
       data-reduced={reduced || undefined}
       onDragOver={(e) => {
@@ -2373,6 +2378,7 @@ function App() {
 
         {!immersive && workspaceView === "core" && (
           <section className="conversation" aria-label="Conversa com JARVIS">
+            <Projection />
             <div className={hasThread ? "conversation-scroll with-thread" : "conversation-scroll"}
               ref={threadViewportRef}
               onScroll={(event) => {
@@ -2381,10 +2387,7 @@ function App() {
               }}>
               {hasThread ? (
                 <div className="console-thread" aria-label="Mensagens">
-                  <div className="console-thread-heading">
-                    <span className="console-kicker">CONVERSA</span>
-                    <h1>{currentTitle || "Nova conversa"}</h1>
-                  </div>
+                  <h1 className="context-sr">{currentTitle || "Nova conversa"}</h1>
                   {messages.map((message) => (
                     message.role === "user" ? (
                       <article className="thread-user" key={message.id}><span>Você</span><p>{message.text}</p></article>
@@ -2404,7 +2407,7 @@ function App() {
                 </div>
               ) : (
                 <div className="console-welcome">
-                  <h1>Pronto para ajudar.</h1>
+                  <Greeting />
                   <div className="welcome-prompts" aria-label="Sugestões rápidas">
                     <div>
                       {quickPrompts.map(({ label, prompt, icon: Icon }) => (
@@ -2571,7 +2574,7 @@ function App() {
                   ref={inputRef}
                   aria-label="Mensagem"
                   value={draft}
-                  placeholder="Escreva uma mensagem para o JARVIS…"
+                  placeholder="Fale com o JARVIS…"
                   maxLength={4000}
                   onChange={(e) => setDraft(e.target.value)}
                   onPaste={(e) => {
@@ -2660,7 +2663,7 @@ function App() {
                 </div>
                 </div>
               </form>
-              <small className="local-note">{activeProject ? `Projeto: ${activeProject.name}` : "Sem projeto vinculado"}<span>{isTauri ? "Sessão desktop" : "Prévia local · respostas simuladas"}</span></small>
+              {activeProject && <small className="local-note">Projeto: {activeProject.name}</small>}
             </div>
             </div>
           </section>
