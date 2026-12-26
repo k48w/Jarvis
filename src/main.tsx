@@ -361,6 +361,15 @@ function App() {
     files: AttachedFile[];
     reason: string;
   } | null>(null);
+  const retryDraft = useRef<Omit<NonNullable<typeof unsent>, "reason"> | null>(null);
+  function offerRetry(owner: string, reason: string) {
+    const original = retryDraft.current;
+    if (original?.owner === owner) {
+      setUnsent({ ...original, reason });
+      setErrorBanner(reason);
+    }
+    retryDraft.current = null;
+  }
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   useEffect(() => {
     if (unsent && (unsent.owner !== activeConvId || errorBanner !== unsent.reason)) setUnsent(null);
@@ -816,7 +825,9 @@ function App() {
     getSpeechQueue().stop();
     closedTurnRef.current = activeConvIdRef.current;
     setInterrupted("cancelled");
-    await cancelChat().catch(() => {});
+    offerRetry(activeConvIdRef.current, "Pedido interrompido. Revise as ações antes de repetir.");
+    try { await cancelChat(); }
+    catch { setErrorBanner("Interrupção sem confirmação. Confira a atividade antes de repetir."); }
     setLiveTools([]);
     activate("idle");
   }
@@ -958,6 +969,9 @@ function App() {
     setErrorBanner(null);
     const turnId = crypto.randomUUID();
     turnRef.current = turnId;
+    retryDraft.current = rawText === undefined
+      ? { owner: convId, text: draft, image: submittedImage, files: pendingFiles }
+      : null;
     const prior = new Set(messages.map(m => m.id));
     closedTurnRef.current = null;
     setInterrupted(undefined);
@@ -1004,6 +1018,7 @@ function App() {
       if (turnRef.current !== turnId || closedTurnRef.current === convId) return;
       isStreamingRef.current = false;
       setIsStreaming(false);
+      retryDraft.current = null;
       const reason = err instanceof Error ? err.message : String(err);
       if (activeConvIdRef.current === convId) {
         setErrorBanner(reason);
@@ -1812,6 +1827,7 @@ function App() {
         }
       } else if (ev.type === "done") {
         closedTurnRef.current = ev.conversationId;
+        retryDraft.current = null;
         isStreamingRef.current = false;
         setIsStreaming(false);
         setStreamingText("");
@@ -1848,6 +1864,7 @@ function App() {
         setIsStreaming(false);
         closedTurnRef.current = ev.conversationId;
         setInterrupted("cancelled");
+        offerRetry(ev.conversationId, "Pedido interrompido. Revise as ações antes de repetir.");
         setLiveTools([]);
         getSpeechQueue().stop();
         activate("idle");
@@ -1859,6 +1876,7 @@ function App() {
         setLiveTools([]);
         getSpeechQueue().stop();
         setErrorBanner(ev.error);
+        offerRetry(ev.conversationId, ev.error);
         notifyMascot("Ocorreu um erro, senhor.", "alert");
         activate("idle");
       }
@@ -2041,6 +2059,7 @@ function App() {
         // Companion turns also deliver deltas, without a local submit.
         if (targetId) {
           turnRef.current = null;
+          retryDraft.current = null;
           setOutgoing(null);
           closedTurnRef.current = null;
           setInterrupted(undefined);
@@ -2697,7 +2716,7 @@ function App() {
                       setErrorBanner(null);
                       inputRef.current?.focus();
                     }}>
-                    Recuperar rascunho
+                    {interrupted ? "Editar pedido" : "Recuperar rascunho"}
                   </button>
                 )}
                 <button
