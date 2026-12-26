@@ -360,7 +360,20 @@ pub fn delete_routine(data_dir: &Path, id: &str) -> Result<bool, String> {
 // A queued run is redelivered until claimed. Never repeat an uncertain external action.
 static QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub fn claim(dir: &Path, key: &str) -> Result<(), String> {
+fn scheduled_text(dir: &Path, prompt: &str) -> Result<String, String> {
+    let Some(command) = prompt.strip_prefix('/') else { return Ok(prompt.to_owned()) };
+    let mut words = command.split_whitespace();
+    let slug = words.next().unwrap_or_default().to_lowercase();
+    if let Some(skill) = list_skills(dir)?.into_iter().find(|s| s.slug == slug) {
+        let extra = words.collect::<Vec<_>>().join(" ");
+        return Ok(if extra.is_empty() { skill.prompt } else {
+            format!("{}\n\nContexto adicional do usuário: {extra}", skill.prompt)
+        });
+    }
+    Ok(prompt.to_owned())
+}
+
+pub fn claim(dir: &Path, key: &str, text: &str) -> Result<(), String> {
     let _guard = QUEUE.lock().map_err(|_| "Fila indisponível")?;
     let mut items = list_routines(dir)?;
     let r = items
@@ -371,6 +384,9 @@ pub fn claim(dir: &Path, key: &str) -> Result<(), String> {
                 && r.run_status.as_deref() == Some("queued")
         })
         .ok_or("Rotina pausada, excluída ou já iniciada.")?;
+    if text != scheduled_text(dir, &r.prompt)? {
+        return Err("A instrução da rotina mudou. Atualize as skills antes de executar.".into());
+    }
     r.run_status = Some("running".into());
     persist_routines(dir, &items)
 }
@@ -484,8 +500,10 @@ fn queued_runs_survive_busy_restart_and_pause() {
         tick(&dir, now, true).unwrap()[0].occurrence.as_ref(),
         Some(&key)
     );
-    claim(&dir, &key).unwrap();
-    assert!(claim(&dir, &key).is_err());
+    assert!(claim(&dir, &key, "outra instrução").is_err());
+    assert!(scheduled_text(&dir, "/briefing  semanal").unwrap().ends_with("usuário: semanal"));
+    claim(&dir, &key, "teste").unwrap();
+    assert!(claim(&dir, &key, "teste").is_err());
     assert!(tick(&dir, now, false).unwrap().is_empty());
     assert!(tick(&dir, now, true).unwrap().is_empty());
     assert_eq!(
@@ -498,7 +516,7 @@ fn queued_runs_survive_busy_restart_and_pause() {
         .clone()
         .unwrap();
     toggle_routine(&dir, &r.id, false).unwrap();
-    assert!(claim(&dir, &next).is_err());
+    assert!(claim(&dir, &next, "teste").is_err());
     let history = &list_routines(&dir).unwrap()[0].history;
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].status, "cancelled");
@@ -535,7 +553,7 @@ fn daily_catches_up_once() {
         .occurrence
         .clone()
         .unwrap();
-    claim(&dir, &key).unwrap();
+    claim(&dir, &key, "teste").unwrap();
     finish(&dir, &key, "done").unwrap();
     assert!(tick(&dir, now, false).unwrap().is_empty());
 }

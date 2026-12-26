@@ -448,10 +448,13 @@ function App() {
   const draining = useRef(false);
   const [queueVersion, updateQueue] = useState(0);
   useEffect(() => {
-    if (isStreaming || draining.current || !waiting.current.size) return;
+    if (isStreaming || isSpeaking || preparingMic || pendingApproval || contextSession ||
+        mode === "listening" || mode === "thinking" || draining.current || !waiting.current.size) return;
     const timer = window.setTimeout(async () => {
       if (isStreamingRef.current || draining.current) return;
-      if (modeRef.current === "thinking" || contextOpenRef.current || !activeConvIdRef.current) {
+      if (modeRef.current === "thinking" || modeRef.current === "listening" ||
+          nativeMicRecordingRef.current || micRef.current || browserSpeechRef.current ||
+          contextOpenRef.current || !activeConvIdRef.current) {
         updateQueue(n=>n+1);
         return;
       }
@@ -469,7 +472,7 @@ function App() {
       }
     }, 300);
     return () => window.clearTimeout(timer);
-  },[isStreaming,queueVersion]);
+  }, [isStreaming, isSpeaking, preparingMic, pendingApproval, contextSession, mode, queueVersion]);
   const respondingModeRef = useRef<"responding" | "alert">("responding");
   const attachedImageRef = useRef<AttachedImage | null>(null);
   const attachedFilesRef = useRef<AttachedFile[]>([]);

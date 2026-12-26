@@ -649,7 +649,10 @@ async fn send_message(
         });
 
     if let Some(key) = occurrence.as_deref() {
-        routines::claim(&state.data_dir, key)?
+        if attachment.is_some() {
+            return Err("Uma rotina agendada não pode incluir anexos.".into());
+        }
+        routines::claim(&state.data_dir, key, &text)?
     }
     let result = dispatch_chat_turn(
         app,
