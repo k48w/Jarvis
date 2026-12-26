@@ -45,6 +45,7 @@ mod storage;
 mod sensitive;
 mod provider;
 mod stream;
+mod tool_input;
 mod terminal;
 mod tools;
 mod tts;

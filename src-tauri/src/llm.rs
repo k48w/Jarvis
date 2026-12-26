@@ -363,6 +363,7 @@ async fn run_gemini(
                     if let Some(fc) = part.get("functionCall") {
                         let name = fc["name"].as_str().unwrap_or("").to_string();
                         let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                        crate::tool_input::validate(&name, &args)?;
                         model_parts.push(part.clone());
                         function_calls.push((name, args));
                     } else if let Some(text) = part["text"].as_str() {
@@ -715,32 +716,25 @@ async fn run_openai_responses(
         }
 
         let mut round_images: Vec<ImageAttachment> = Vec::new();
-        for key in call_order {
-            let Some(call) = calls_by_key.remove(&key) else {
-                continue;
-            };
-            if call.name.is_empty() {
-                continue;
-            }
+        let batch = call_order.into_iter().map(|key| {
+            let call = calls_by_key.remove(&key).ok_or("Chamada incompleta.")?;
+            let args = crate::tool_input::parse(&call.name, &call.arguments)?;
+            Ok((call, args))
+        }).collect::<Result<Vec<_>, String>>()?;
+        for (call, args) in batch {
             check_cancelled(cancel_rx)?;
             let call_id = if call.call_id.is_empty() {
                 Uuid::new_v4().to_string()
             } else {
                 call.call_id
             };
-            let args_str = if call.arguments.is_empty() {
-                "{}"
-            } else {
-                &call.arguments
-            };
             input.push(json!({
                 "type": "function_call",
                 "call_id": call_id,
                 "name": call.name,
-                "arguments": args_str
+                "arguments": call.arguments
             }));
 
-            let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
             let outcome = tools::execute_tool_with_policy(
                 app, state, conv_id, &call_id, &call.name, &args, cancel_rx,
             )
@@ -1057,9 +1051,12 @@ async fn run_local_openai_compat(
             "tool_calls": assistant_calls
         }));
 
-        for (cid, name, arg_s) in pending_calls.into_values() {
+        let batch = pending_calls.into_values().map(|(cid, name, raw)| {
+            let args = crate::tool_input::parse(&name, &raw)?;
+            Ok((cid, name, args))
+        }).collect::<Result<Vec<_>, String>>()?;
+        for (cid, name, parsed_args) in batch {
             check_cancelled(cancel_rx)?;
-            let parsed_args: Value = serde_json::from_str(&arg_s).unwrap_or_else(|_| json!({}));
             let outcome = tools::execute_tool_with_policy(
                 app,
                 state,
