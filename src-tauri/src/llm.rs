@@ -333,6 +333,7 @@ async fn run_gemini(
 
         let mut stream = resp.bytes_stream();
         let mut buf = crate::stream::Lines::default();
+        let mut completion = crate::provider::Completion::default();
         let mut round_text = String::new();
         let mut model_parts: Vec<Value> = Vec::new();
         let mut function_calls: Vec<(String, Value)> = Vec::new();
@@ -354,6 +355,7 @@ async fn run_gemini(
                 }
                 let parsed = serde_json::from_str::<Value>(data)
                     .map_err(|_| "Evento inválido na resposta do modelo.")?;
+                completion.gemini(&parsed)?;
                 let Some(parts) = parsed["candidates"][0]["content"]["parts"].as_array() else {
                     continue;
                 };
@@ -383,6 +385,7 @@ async fn run_gemini(
         }
 
         buf.finish()?;
+        completion.require()?;
         if function_calls.is_empty() {
             break;
         }
@@ -579,6 +582,7 @@ async fn run_openai_responses(
 
         let mut stream = resp.bytes_stream();
         let mut buf = crate::stream::Lines::default();
+        let mut completion = crate::provider::Completion::default();
         let mut round_text = String::new();
         let mut calls_by_key: BTreeMap<String, ResponseCallAcc> = BTreeMap::new();
         let mut call_order: Vec<String> = Vec::new();
@@ -600,6 +604,7 @@ async fn run_openai_responses(
                 }
                 let parsed = serde_json::from_str::<Value>(data)
                     .map_err(|_| "Evento inválido na resposta do modelo.")?;
+                completion.responses(&parsed)?;
                 let ev_type = parsed["type"].as_str().unwrap_or("");
                 match ev_type {
                     "response.output_text.delta" => {
@@ -694,19 +699,13 @@ async fn run_openai_responses(
                             }
                         }
                     }
-                    "response.failed" | "error" => {
-                        let msg = parsed["error"]["message"]
-                            .as_str()
-                            .or_else(|| parsed["response"]["error"]["message"].as_str())
-                            .unwrap_or("Falha na resposta do ChatGPT.");
-                        return Err(format!("ChatGPT retornou erro: {msg}"));
-                    }
                     _ => {}
                 }
             }
         }
 
         buf.finish()?;
+        completion.require()?;
         if call_order.is_empty() {
             break;
         }
@@ -971,6 +970,7 @@ async fn run_local_openai_compat(
 
         let mut stream = resp.bytes_stream();
         let mut sse_buf = crate::stream::Lines::default();
+        let mut completion = crate::provider::Completion::default();
         let mut round_text = String::new();
         // index -> (call_id, name, arguments_json_str)
         let mut pending_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
@@ -989,11 +989,13 @@ async fn run_local_openai_compat(
                     continue;
                 };
                 let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
+                if data == "[DONE]" { completion.local_done(); continue; }
+                if data.is_empty() {
                     continue;
                 }
                 let ev = serde_json::from_str::<Value>(data)
                     .map_err(|_| "Evento inválido na resposta do modelo.")?;
+                completion.local(&ev)?;
                 let delta = &ev["choices"][0]["delta"];
                 if let Some(txt) = delta["content"].as_str() {
                     if !txt.is_empty() {
@@ -1034,6 +1036,7 @@ async fn run_local_openai_compat(
         }
 
         sse_buf.finish()?;
+        completion.require()?;
         if pending_calls.is_empty() {
             break;
         }

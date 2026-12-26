@@ -43,6 +43,7 @@ mod routines;
 mod state;
 mod storage;
 mod sensitive;
+mod provider;
 mod stream;
 mod terminal;
 mod tools;
