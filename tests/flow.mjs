@@ -114,6 +114,25 @@ try {
   await p.locator("input[type=file]").first().setInputFiles({...file,buffer:Buffer.from("x".repeat(24001))});
   await p.getByText("Texto parcial",{exact:true}).waitFor();
   await btn("Remover percurso.txt").click();
+  await input.fill("Falha local ao enviar meu rascunho de viagem.");
+  await input.press("Enter");
+  await p.getByText("Serviço indisponível no teste").waitFor();
+  await shot("06-rascunho");
+  const recover=btn("Recuperar rascunho");
+  await input.fill("Preservar este texto");
+  assert.ok(await recover.isDisabled());
+  await input.fill("");
+  await recover.press("Enter");
+  assert.equal(await input.inputValue(),"Falha local ao enviar meu rascunho de viagem.");
+  await p.locator("input[type=file]").first().setInputFiles(file);
+  await p.locator(".attachment-tray").waitFor();
+  await input.press("Enter");
+  await recover.click();
+  await btn("Remover percurso.txt").waitFor();
+  assert.equal(await input.inputValue(),"Falha local ao enviar meu rascunho de viagem.");
+  await btn("Remover percurso.txt").click();
+  assert.ok(await input.isEditable());
+  console.log("PASS rejected draft and attachment recovered without overwriting newer input");
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();

@@ -341,7 +341,17 @@ function App() {
   function forgetApproval(id:string){
     setApprovalQueue(q=>q.filter(item=>item.approvalId!==id));
   }
+  const [unsent, setUnsent] = useState<{
+    owner: string;
+    text: string;
+    image: AttachedImage | null;
+    files: AttachedFile[];
+    reason: string;
+  } | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  useEffect(() => {
+    if (unsent && (unsent.owner !== activeConvId || errorBanner !== unsent.reason)) setUnsent(null);
+  }, [activeConvId, errorBanner, unsent]);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
 
   const [quality, setQuality] = useState<Quality>(() => {
@@ -849,8 +859,8 @@ function App() {
     occurrence?: string,
   ) {
     const baseText = (rawText ?? draft).trim();
-    const pendingImg =
-      explicitImage ?? (rawText === undefined ? attachedImageRef.current : null);
+    const submittedImage = rawText === undefined ? attachedImageRef.current : null;
+    const pendingImg = explicitImage ?? submittedImage;
     const pendingFiles = rawText === undefined ? attachedFilesRef.current : [];
 
     if (!baseText && !pendingImg && pendingFiles.length === 0) return;
@@ -956,12 +966,19 @@ function App() {
         ? { base64: pendingImg.base64, mimeType: pendingImg.mimeType }
         : null;
       const updated = await sendMessage(convId, finalText, imgPayload, occurrence);
-      setMessages(updated.messages);
+      if (activeConvIdRef.current === convId) setMessages(updated.messages);
       void refreshLists();
     } catch (err) {
       isStreamingRef.current = false;
       setIsStreaming(false);
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      const reason = err instanceof Error ? err.message : String(err);
+      if (activeConvIdRef.current === convId) {
+        setErrorBanner(reason);
+        // Keep only the original editor contents, never the expanded skill prompt.
+        if (rawText === undefined && closedTurnRef.current !== convId) {
+          setUnsent({ owner: convId, text: draft, image: submittedImage, files: pendingFiles, reason });
+        }
+      }
       activate("idle");
     } finally {
       setOutgoing((current) => current?.conversationId === convId ? null : current);
@@ -2602,6 +2619,22 @@ function App() {
             {errorBanner && (
               <div className="notice-pill error" role="alert">
                 <span>{errorBanner}</span>
+                {unsent && unsent.owner === activeConvId && unsent.reason === errorBanner && (
+                  <button type="button" className="recover-draft"
+                    disabled={!!draft || !!attachedImage || !!attachedFiles.length || busy}
+                    title={draft || attachedImage || attachedFiles.length ? "Esvazie o campo para recuperar o pedido" : "Restaurar para edição, sem enviar"}
+                    onClick={() => {
+                      if (activeConvIdRef.current !== unsent.owner) return;
+                      setDraft(unsent.text);
+                      setAttachedImage(unsent.image);
+                      setAttachedFiles(unsent.files);
+                      setUnsent(null);
+                      setErrorBanner(null);
+                      inputRef.current?.focus();
+                    }}>
+                    Recuperar rascunho
+                  </button>
+                )}
                 <button
                   type="button"
                   className="icon-tiny"

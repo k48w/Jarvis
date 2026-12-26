@@ -182,3 +182,10 @@
 }
 .user-text > p:has(+ details[open][data-whole]) { display:none }
 #nucleus .attach-file-chip small { color:#ffc491; white-space:nowrap; font-size:12px }
+
+#nucleus .notice-pill.error:has(.recover-draft) {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px;
+  & > span { flex:1 1 175px; overflow-wrap:anywhere; font-size:13px; text-align:left }
+  & .recover-draft { font-size:13px; padding:6px 10px; color:#ffe3d7; border:1px solid #a77879; background:#422832; border-radius:7px }
+  & .recover-draft:hover:enabled { color:white; border-color:#ffe3d7 }
+}
