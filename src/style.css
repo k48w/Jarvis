@@ -5124,16 +5124,28 @@ body.mascot-window-root {
 /* =========================================================
    Ctrl+K Command Palette (CommandPalette.tsx)
    ========================================================= */
-.cmd-palette-backdrop {
+dialog.cmd-palette-backdrop {
+  margin:0; width:100%; height:100%; max-width:none; max-height:none; border:0;
+  padding: min(11vh,100px) 0 0; color:#daecf6;
   position: fixed;
   inset: 0;
   z-index: 60;
   background: rgba(2, 8, 16, 0.72);
-  backdrop-filter: blur(12px);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding-top: 12vh;
+  display:flex; align-items:flex-start; justify-content:center;
+  &::backdrop { background:transparent }
+  &:not([open]) { display:none }
+  & .cmd-palette-modal { background:#09141e; border-color:#325365; box-shadow:0 18px 60px #0009 }
+  & .cmd-palette-search { padding:16px 20px; background:#0e202e }
+  & input { min-width:0; font-size:16px; outline:none }
+  & input::placeholder { color:#a4bdcd }
+  & .cmd-palette-search:focus-within { border-bottom-color:var(--accent) }
+  & .cmd-palette-list { max-height:min(53vh,440px); gap:2px; scrollbar-width:thin }
+  & .cmd-palette-item { flex:none; height:auto; min-height:55px; border-radius:8px; overflow-wrap:anywhere }
+  & .cmd-palette-item.active { background:#133243; border-color:transparent; box-shadow:inset 2px 0 var(--accent) }
+  & strong { font-size:14px; font-weight:500 }
+  & small { color:#a3bece; font-size:12px }
+  & footer { display:flex; justify-content:center; gap:5%; color:#a7c3d4; font-size:12px; padding:13px 4px; border-top:1px solid #203944 }
+  @media (prefers-reduced-motion:reduce) { & .cmd-palette-modal { animation:none } }
 }
 
 .cmd-palette-modal {

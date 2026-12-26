@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { preview } from "vite";
+import { installMockIpc } from "./desktop-fixture.mjs";
+
+const server = await preview({ build: { outDir: process.env.DIST || "dist" }, preview: {host:"127.0.0.1", port:0} });
+const origin = server.resolvedUrls.local[0];
+const browser = await chromium.launch({
+  executablePath: process.env.JARVIS_TEST_CHROMIUM,
+  args:["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader","--no-sandbox","--disable-dev-shm-usage","--single-process"]
+});
+try {
+  const p = await browser.newPage({viewport:{width:1280,height:800},reducedMotion:"reduce"});
+  p.setDefaultTimeout(12000);
+  const errors = [];
+  p.on("pageerror", e => errors.push(String(e)));
+  await p.route("**/*", r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+  await p.addInitScript(installMockIpc);
+  await p.goto(origin+"?app=1");
+  const btn = name => p.getByRole("button",{name,exact:true});
+  const input = p.getByRole("textbox",{name:"Mensagem",exact:true});
+  await input.waitFor();
+  await btn("Dispensar aviso").click();
+  await p.evaluate(()=>{
+    const ipc=window.__TAURI_INTERNALS__, invoke=ipc.invoke.bind(ipc);
+    ipc.invoke=async (cmd,args)=>{
+      if(cmd!=="send_message") return invoke(cmd,args);
+      if(args.text.startsWith("Falha local")) throw new Error("Serviço indisponível no teste");
+      window.turnId=args.conversationId;
+      return {id:args.conversationId,messages:[{id:crypto.randomUUID(),text:args.text,role:"user",tool_events:[]}]};
+    };
+  });
+  const shot=async name=>{
+    await p.waitForTimeout(300);
+    if(process.env.JARVIS_SCREENSHOTS) await p.screenshot({path:process.env.JARVIS_SCREENSHOTS+"/"+name+"-IPC.png"});
+    console.log("OK",name);
+  };
+  const send=async text=>{await input.fill(text);await input.press("Enter");await btn("Interromper").waitFor()};
+  const emit=data=>p.evaluate(ev=>window.__QA_CONTEXT__.emit("jarvis:chat-event",{conversationId:window.turnId,...ev}),data);
+  const done=(text,tool_events=[])=>emit({type:"done",message:{id:crypto.randomUUID(),role:"assistant",text,tool_events}});
+  await input.focus();
+  await p.keyboard.press("Control+k");
+  const search=p.getByLabel("Buscar comando rápido");
+  await search.waitFor();
+  await search.press("ArrowUp");
+  await shot("01-comandos");
+  const option=p.locator(".cmd-palette-item.active");
+  assert.ok(await option.evaluate(el=>{
+    const a=el.getBoundingClientRect(), b=el.parentElement.getBoundingClientRect();
+    return a.top>=b.top && a.bottom<=b.bottom;
+  }));
+  assert.equal(await option.getAttribute("id"),await search.getAttribute("aria-activedescendant"));
+  await search.fill("audio");
+  assert.match(await option.innerText(),/áudio/i);
+  await search.press("Escape");
+  await p.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Mensagem");
+  assert.deepEqual(errors,[]);
+} finally {
+  await browser.close();
+  server.httpServer.close();
+}

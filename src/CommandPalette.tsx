@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   ClipboardPaste,
@@ -81,11 +81,19 @@ export function CommandPalette({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (open) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    if (open && el) {
       setQuery("");
       setSelectedIdx(0);
-      window.setTimeout(() => inputRef.current?.focus(), 20);
+      const opener = document.activeElement;
+      el.showModal();
+      inputRef.current?.focus();
+      return () => {
+        el.close();
+        if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+      };
     }
   }, [open]);
 
@@ -95,7 +103,6 @@ export function CommandPalette({
         id: "see-game",
         label: "Olhar meu jogo ou janela aberta agora",
         category: "Visão Win32",
-        shortcut: "PrintWindow / DXGI",
         icon: "eye",
         run: () =>
           onRunPrompt(
@@ -115,21 +122,21 @@ export function CommandPalette({
         label: wakeEnabled
           ? 'Desativar Wake Word ("Ei, Jarvis")'
           : 'Ativar Wake Word ("Ei, Jarvis")',
-        category: "Voz Nativa Rust",
+        category: "Voz",
         icon: "wake",
         run: onToggleWake,
       },
       {
         id: "new-chat",
-        label: "Iniciar nova conversa limpa",
+        label: "Iniciar nova conversa",
         category: "Conversas",
         icon: "plus",
         run: onNewChat,
       },
       {
         id: "open-browser",
-        label: "Abrir navegador embutido 60fps",
-        category: "Navegador CDP",
+        label: "Abrir o Google no navegador integrado",
+        category: "Navegador",
         icon: "globe",
         run: () => onRunPrompt("Abra o navegador embutido no Google."),
       },
@@ -208,12 +215,17 @@ export function CommandPalette({
     ],
   );
 
+  useLayoutEffect(() => {
+    if (open) dialog.current?.querySelector(".cmd-palette-item.active")?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedIdx, query]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const q = fold(query.trim());
     if (!q) return commands;
     return commands.filter(
       (c) =>
-        c.label.toLowerCase().includes(q) || c.category.toLowerCase().includes(q),
+        fold(c.label).includes(q) || fold(c.category).includes(q),
     );
   }, [commands, query]);
 
@@ -226,9 +238,16 @@ export function CommandPalette({
   }
 
   return (
-    <div
+    <dialog
+      ref={dialog}
       className="cmd-palette-backdrop"
-      role="dialog"
+      onKeyDown={e => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          e.preventDefault();
+          onClose();
+        }
+      }}
       aria-label="Paleta de comandos rápidos"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -240,14 +259,20 @@ export function CommandPalette({
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls="cmd-results"
+            aria-activedescendant={"cmd-option-" + selectedIdx}
             value={query}
-            placeholder="Digite um comando ou ação do J.A.R.V.I.S. (Ctrl+K)…"
+            placeholder="Buscar ações ou perguntar ao JARVIS…"
             aria-label="Buscar comando rápido"
             onChange={(e) => {
               setQuery(e.target.value);
               setSelectedIdx(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setSelectedIdx((i) => (filtered.length ? (i + 1) % filtered.length : 0));
@@ -265,9 +290,6 @@ export function CommandPalette({
                   onClose();
                   onRunPrompt(text);
                 }
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
               }
             }}
           />
@@ -281,11 +303,12 @@ export function CommandPalette({
           </button>
         </div>
 
-        <div className="cmd-palette-list" role="listbox">
+        <div className="cmd-palette-list" id="cmd-results" role="listbox" aria-label="Ações disponíveis">
           {filtered.length === 0 ? (
             <button
               type="button"
               className="cmd-palette-item active"
+              id="cmd-option-0" tabIndex={-1} role="option" aria-selected="true"
               onClick={() => {
                 const text = query.trim();
                 onClose();
@@ -304,11 +327,13 @@ export function CommandPalette({
                 key={cmd.id}
                 type="button"
                 role="option"
+                id={"cmd-option-" + idx}
+                tabIndex={-1}
                 aria-selected={idx === selectedIdx}
                 className={
                   idx === selectedIdx ? "cmd-palette-item active" : "cmd-palette-item"
                 }
-                onMouseEnter={() => setSelectedIdx(idx)}
+                onMouseMove={() => setSelectedIdx(idx)}
                 onClick={() => executeCommand(cmd)}
               >
                 {renderIcon(cmd.icon)}
@@ -321,7 +346,8 @@ export function CommandPalette({
             ))
           )}
         </div>
+        <footer><span>↑ ↓ Navegar</span><span>Enter Confirmar</span><span>Esc Fechar</span></footer>
       </div>
-    </div>
+    </dialog>
   );
 }
