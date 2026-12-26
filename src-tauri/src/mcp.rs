@@ -7,7 +7,7 @@
 //! de ChatGPT, Gemini e modelos locais Ollama/LM Studio sob o prefixo
 //! `mcp__<servidor>__<ferramenta>` e executadas sob a política de permissões.
 
-use crate::config::atomic_write;
+use crate::private_store::write as atomic_write;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -75,7 +75,7 @@ fn servers_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn list_servers(data_dir: &Path) -> Vec<McpServerConfig> {
-    let Ok(raw) = fs::read_to_string(servers_path(data_dir)) else {
+    let Ok(raw) = crate::private_store::read(&servers_path(data_dir)) else {
         return Vec::new();
     };
     serde_json::from_str(&raw).unwrap_or_default()
@@ -216,11 +216,25 @@ pub fn parse_jsonrpc_body(raw: &str) -> Result<Value, String> {
 }
 
 async fn rpc_http_request(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     url: &str,
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    let u = Url::parse(url).map_err(|e| e.to_string())?;
+    if !(u.scheme() == "https"
+        || (u.scheme() == "http"
+            && matches!(u.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))))
+        || u.password().is_some()
+        || !u.username().is_empty()
+    {
+        return Err("MCP exige HTTPS ou loopback local, sem credenciais na URL.".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(MCP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
     let req_body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -246,10 +260,15 @@ async fn rpc_http_request(
             resp.status()
         ));
     }
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("Falha ao ler resposta do servidor MCP: {e}"))?;
+    let mut resp = resp;
+    let mut data = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if data.len() + chunk.len() > 1024 * 1024 {
+            return Err("Resposta MCP excedeu 1 MiB.".into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(data).map_err(|_| "Resposta MCP inválida")?;
     let val = parse_jsonrpc_body(&text)?;
     if let Some(err) = val.get("error") {
         return Err(format!("Erro MCP JSON-RPC: {err}"));
@@ -264,6 +283,7 @@ async fn rpc_stdio_session(
     params: Value,
 ) -> Result<Value, String> {
     let mut cmd = Command::new(command);
+    crate::process_guard::prepare(&mut cmd);
     cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -277,6 +297,7 @@ async fn rpc_stdio_session(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Falha ao iniciar servidor MCP stdio '{command}': {e}"))?;
+    let _job = crate::process_guard::attach(&child)?;
     let mut stdin = child
         .stdin
         .take()
@@ -285,7 +306,8 @@ async fn rpc_stdio_session(
         .stdout
         .take()
         .ok_or_else(|| "Falha ao abrir stdout do processo MCP.".to_string())?;
-    let mut reader = BufReader::new(stdout).lines();
+    use tokio::io::AsyncReadExt;
+    let mut reader = BufReader::new(stdout.take(1024 * 1024)).lines();
 
     let init_msg = json!({
         "jsonrpc": "2.0",
@@ -310,7 +332,27 @@ async fn rpc_stdio_session(
 
     let write_all = async {
         stdin
-            .write_all(format!("{init_msg}\n{notif_msg}\n{call_msg}\n").as_bytes())
+            .write_all(format!("{init_msg}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+        loop {
+            let line = reader
+                .next_line()
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("Servidor encerrou antes da inicialização.")?;
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if v["id"] == 1 {
+                    if !v["result"].is_object() {
+                        return Err("Inicialização MCP recusada.".into());
+                    }
+                    break;
+                }
+            }
+        }
+        stdin
+            .write_all(format!("{notif_msg}\n{call_msg}\n").as_bytes())
             .await
             .map_err(|e| format!("Erro ao escrever no servidor MCP: {e}"))?;
         stdin.flush().await.ok();
@@ -536,4 +578,45 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn mcp_stdio() {
+    let d = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let code = r#"import sys,json
+for l in sys.stdin:
+ q=json.loads(l)
+ if 'id' not in q:continue
+ res={'initialize':{},'tools/list':{'tools':[{'name':'echo','description':'QA','inputSchema':{'type':'object'}}]},'tools/call':{'content':[{'type':'text','text':'QA53'}]}}[q['method']]
+ print(json.dumps({'id':q['id'],'jsonrpc':'2.0','result':res}),flush=True)
+"#;
+    let srv = crate::mcp::upsert_server(
+        &d,
+        "QA",
+        "stdio",
+        Some("/usr/bin/python3".into()),
+        vec!["-I".into(), "-c".into(), code.into()],
+        None,
+        true,
+    )
+    .unwrap();
+    let c = reqwest::Client::new();
+    let cache = crate::mcp::McpRuntimeCache::default();
+    let s = crate::mcp::refresh_mcp_tools(&c, &d, &cache).await;
+    assert_eq!(s[0].tool_count, 1);
+    let name = cache.tools.read().await[0].full_name.clone();
+    assert!(
+        crate::mcp::call_discovered_tool(&c, &d, &cache, &name, &serde_json::json!({}))
+            .await
+            .unwrap()
+            .contains("QA53")
+    );
+    crate::mcp::toggle_server(&d, &srv.id, false).unwrap();
+    assert!(
+        crate::mcp::call_discovered_tool(&c, &d, &cache, &name, &serde_json::json!({}))
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir_all(d).unwrap();
 }

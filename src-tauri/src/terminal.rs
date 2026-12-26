@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
@@ -39,17 +39,19 @@ impl TerminalController {
     }
 }
 
-fn resolve_cwd(cwd: Option<&str>) -> PathBuf {
+fn resolve_cwd(cwd: Option<&str>) -> Result<PathBuf, String> {
     if let Some(raw) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
         let p = PathBuf::from(raw);
-        if p.exists() && p.is_dir() {
-            return p;
+        crate::tools::files::check_path(&p)?;
+        if p.is_absolute() && p.is_dir() {
+            return Ok(p);
         }
+        return Err("Diretório de trabalho inválido.".into());
     }
-    std::env::var("USERPROFILE")
+    Ok(std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(|_| PathBuf::from(".")))
 }
 
 pub async fn start_streaming_command(
@@ -66,11 +68,12 @@ pub async fn start_streaming_command(
         return Err(format!("Comando bloqueado por segurança ({reason})."));
     }
 
-    let work_dir = resolve_cwd(cwd.as_deref());
+    let work_dir = resolve_cwd(cwd.as_deref())?;
     let work_dir_str = work_dir.to_string_lossy().to_string();
     let id = Uuid::new_v4().to_string();
 
     let mut cmd = Command::new("powershell");
+    crate::process_guard::prepare(&mut cmd);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &clean])
         .current_dir(&work_dir)
         .stdout(Stdio::piped())
@@ -86,6 +89,7 @@ pub async fn start_streaming_command(
         .spawn()
         .map_err(|e| format!("Falha ao iniciar PowerShell: {e}"))?;
 
+    let job = crate::process_guard::attach(&child)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
@@ -109,7 +113,7 @@ pub async fn start_streaming_command(
     let id_out = id.clone();
     let stdout_task = tokio::spawn(async move {
         if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
+            let mut lines = BufReader::new(out.take(2 * 1024 * 1024)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let _ = app_out.emit(
                     "jarvis:terminal-event",
@@ -123,7 +127,7 @@ pub async fn start_streaming_command(
     let id_err = id.clone();
     let stderr_task = tokio::spawn(async move {
         if let Some(err) = stderr {
-            let mut lines = BufReader::new(err).lines();
+            let mut lines = BufReader::new(err.take(2 * 1024 * 1024)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let _ = app_err.emit(
                     "jarvis:terminal-event",
@@ -140,6 +144,7 @@ pub async fn start_streaming_command(
     tokio::spawn(async move {
         let mut cancelled = false;
         let exit_code: i32 = tokio::select! {
+            _=tokio::time::sleep(std::time::Duration::from_secs(180))=>{cancelled=true;let _=child.kill().await;-1}
             status = child.wait() => {
                 status.ok().and_then(|s| s.code()).unwrap_or(-1)
             }
@@ -150,6 +155,7 @@ pub async fn start_streaming_command(
             }
         };
 
+        drop(job);
         let _ = stdout_task.await;
         let _ = stderr_task.await;
         {
@@ -186,11 +192,12 @@ pub async fn run_and_collect_streaming(
         return Err(format!("Comando bloqueado por segurança ({reason})."));
     }
 
-    let work_dir = resolve_cwd(cwd);
+    let work_dir = resolve_cwd(cwd)?;
     let work_dir_str = work_dir.to_string_lossy().to_string();
     let id = Uuid::new_v4().to_string();
 
     let mut cmd = Command::new("powershell");
+    crate::process_guard::prepare(&mut cmd);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &clean])
         .current_dir(&work_dir)
         .stdout(Stdio::piped())
@@ -206,6 +213,7 @@ pub async fn run_and_collect_streaming(
         .spawn()
         .map_err(|e| format!("Falha ao iniciar PowerShell: {e}"))?;
 
+    let job = crate::process_guard::attach(&child)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
@@ -231,7 +239,7 @@ pub async fn run_and_collect_streaming(
     let col_out = Arc::clone(&collected);
     let stdout_task = tokio::spawn(async move {
         if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
+            let mut lines = BufReader::new(out.take(2 * 1024 * 1024)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let _ = app_out.emit(
                     "jarvis:terminal-event",
@@ -250,7 +258,7 @@ pub async fn run_and_collect_streaming(
     let col_err = Arc::clone(&collected);
     let stderr_task = tokio::spawn(async move {
         if let Some(err) = stderr {
-            let mut lines = BufReader::new(err).lines();
+            let mut lines = BufReader::new(err.take(2 * 1024 * 1024)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let _ = app_err.emit(
                     "jarvis:terminal-event",
@@ -282,6 +290,7 @@ pub async fn run_and_collect_streaming(
         }
     };
 
+    drop(job);
     let _ = stdout_task.await;
     let _ = stderr_task.await;
     {
@@ -301,10 +310,14 @@ pub async fn run_and_collect_streaming(
     let out_lines = collected.lock().await.join("\n");
     let preview: String = out_lines.chars().take(6000).collect();
     if cancelled {
-        Ok(format!("Comando cancelado pelo usuário.\n{preview}"))
+        Err(format!("Comando cancelado pelo usuário.\n{preview}"))
     } else if timed_out {
-        Ok(format!(
+        Err(format!(
             "Comando atingiu limite de {timeout_secs}s e foi encerrado.\n{preview}"
+        ))
+    } else if exit_code != 0 {
+        Err(format!(
+            "PowerShell encerrou com código {exit_code}. {preview}"
         ))
     } else if preview.trim().is_empty() {
         Ok(format!(

@@ -320,7 +320,7 @@ export function DiffView({
               >
                 <div className="diff-file-top">
                   {diff.existedBefore ? <FileCode2 /> : <FilePlus2 />}
-                  <strong>{diff.fileName}</strong>
+                  <strong>{diff.fileName}{diff.truncated ? " · prévia parcial" : ""}</strong>
                   {diff.reverted && <span className="diff-reverted-tag">Revertido</span>}
                 </div>
                 <span className="diff-file-path" title={diff.path}>

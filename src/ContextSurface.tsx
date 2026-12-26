@@ -108,6 +108,20 @@ function NewsBrief({ items }: { items: ContextItem[] }) {
   );
 }
 
+function Countdown({ end }: { end: string }) {
+  const [now, setNow] = useState(Date.now);
+  const remaining = Math.max(0, Math.ceil((Date.parse(end) - now) / 1000));
+  useEffect(() => {
+    if (!remaining) return;
+    const tick = window.setTimeout(() => setNow(Date.now()), 1000);
+    return () => window.clearTimeout(tick);
+  }, [now, end, remaining]);
+  return <p role="timer" aria-live="off">{remaining
+    ? [Math.floor(remaining / 3600), Math.floor(remaining / 60) % 60, remaining % 60]
+        .map(value => String(value).padStart(2, "0")).join(":")
+    : "Horário atingido. Atualize para confirmar."}</p>;
+}
+
 function NotificationFeed({ items }: { items: ContextItem[] }) {
   return (
     <ol className="context-notification-list" aria-label="Notificações">
@@ -119,7 +133,8 @@ function NotificationFeed({ items }: { items: ContextItem[] }) {
               <span className="context-notification-priority"><CircleAlert aria-hidden="true" /> Importante</span>
             ) : null}
             <h3>{item.title}</h3>
-            {item.summary ? <p>{item.summary}</p> : null}
+            {item.activity === "timer" && item.timestamp ? <Countdown end={item.timestamp} />
+              : item.summary ? <p>{item.summary}</p> : null}
             <ItemMeta item={item} />
           </article>
           <SourceLink item={item} inline />

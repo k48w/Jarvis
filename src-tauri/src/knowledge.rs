@@ -146,12 +146,14 @@ fn store_path(data_dir: &Path) -> PathBuf {
     data_dir.join(KNOWLEDGE_FILE)
 }
 
-fn load_store(data_dir: &Path) -> KnowledgeStore {
-    let p = store_path(data_dir);
-    let Ok(raw) = fs::read_to_string(p) else {
-        return KnowledgeStore::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+static INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn load_store(data_dir: &Path) -> Result<KnowledgeStore, String> {
+    let path = store_path(data_dir);
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(KnowledgeStore::default());
+    }
+    serde_json::from_str(&crate::private_store::read(&path)?)
+        .map_err(|_| "Índice ilegível. Arquivo preservado.".into())
 }
 
 fn save_store(data_dir: &Path, store: &KnowledgeStore) -> Result<(), String> {
@@ -159,13 +161,13 @@ fn save_store(data_dir: &Path, store: &KnowledgeStore) -> Result<(), String> {
         .map_err(|e| format!("Falha ao criar pasta da base de conhecimento: {e}"))?;
     let body = serde_json::to_string_pretty(store)
         .map_err(|e| format!("Falha ao serializar base de conhecimento: {e}"))?;
-    fs::write(store_path(data_dir), body)
+    crate::private_store::write(&store_path(data_dir), body.as_bytes())
         .map_err(|e| format!("Falha ao gravar base de conhecimento: {e}"))
 }
 
 /// Lista todas as fontes (pastas ou arquivos) indexadas na Base de Conhecimento.
 pub fn list_sources(data_dir: &Path) -> Vec<KnowledgeSourceSummary> {
-    load_store(data_dir).sources
+    load_store(data_dir).unwrap_or_default().sources
 }
 
 /// Remove uma fonte indexada pelo `id` ou pelo `path` exato.
@@ -174,7 +176,8 @@ pub fn remove_source(data_dir: &Path, id_or_path: &str) -> Result<bool, String> 
     if needle.is_empty() {
         return Err("Informe o ID ou caminho da fonte para remover.".to_string());
     }
-    let mut store = load_store(data_dir);
+    let _guard = INDEX_LOCK.lock().map_err(|_| "Índice ocupado")?;
+    let mut store = load_store(data_dir)?;
     let target_ids: HashSet<String> = store
         .sources
         .iter()
@@ -202,6 +205,7 @@ pub fn index_path(
         return Err("Informe um caminho válido para indexar.".to_string());
     }
     let target = PathBuf::from(trimmed);
+    crate::tools::files::check_path(&target)?;
     if !target.exists() {
         return Err(format!("O caminho '{}' não existe.", trimmed));
     }
@@ -246,7 +250,8 @@ pub fn index_path(
         );
     }
 
-    let mut store = load_store(data_dir);
+    let _guard = INDEX_LOCK.lock().map_err(|_| "Índice ocupado")?;
+    let mut store = load_store(data_dir)?;
     let existing_id = store
         .sources
         .iter()
@@ -334,11 +339,20 @@ pub fn search_knowledge(
     limit: usize,
     source_filter: Option<&str>,
 ) -> Vec<KnowledgeHit> {
+    search_scoped(data_dir, query, limit, source_filter, None)
+}
+pub fn search_scoped(
+    data_dir: &Path,
+    query: &str,
+    limit: usize,
+    source_filter: Option<&str>,
+    root: Option<&str>,
+) -> Vec<KnowledgeHit> {
     let clean_query = query.trim();
     if clean_query.is_empty() {
         return Vec::new();
     }
-    let store = load_store(data_dir);
+    let store = load_store(data_dir).unwrap_or_default();
     if store.chunks.is_empty() {
         return Vec::new();
     }
@@ -350,6 +364,14 @@ pub fn search_knowledge(
     let candidate_chunks: Vec<&KnowledgeChunk> = store
         .chunks
         .iter()
+        .filter(|c| {
+            root.is_none_or(|r| {
+                store
+                    .sources
+                    .iter()
+                    .any(|s| s.id == c.source_id && Path::new(&s.path).starts_with(r))
+            })
+        })
         .filter(|c| match source_filter {
             Some(f) if !f.trim().is_empty() => {
                 let fl = f.trim().to_lowercase();
@@ -690,6 +712,13 @@ fn collect_indexable_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     sorted_entries.sort();
 
     for path in sorted_entries {
+        if crate::tools::files::check_path(Path::new(&strip_verbatim_prefix(
+            &path.to_string_lossy(),
+        )))
+        .is_err()
+        {
+            continue;
+        }
         if out.len() >= MAX_FILES_PER_SOURCE {
             break;
         }

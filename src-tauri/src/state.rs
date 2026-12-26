@@ -31,6 +31,8 @@ pub struct FinishedTimer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRunSnapshot {
+    #[serde(default)]
+    pub owner: Option<String>,
     pub id: String,
     pub role: String,
     pub name: String,
@@ -161,10 +163,6 @@ impl AppState {
     pub async fn first_pending_approval(&self) -> Option<Value> {
         let map = self.pending_approvals.lock().await;
         map.values().next().map(|e| e.request.clone())
-    }
-
-    pub async fn cancel_all_pending_approvals(&self) -> Vec<String> {
-        self.cancel_pending_approvals_for_generation(None).await
     }
 
     pub async fn cancel_pending_approvals_for_generation(

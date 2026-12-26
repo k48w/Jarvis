@@ -5,6 +5,24 @@
 //! verificação de cabeçalho executável (`MZ`), e inicia a atualização em 1 clique.
 
 use futures_util::StreamExt;
+use ring::signature::{UnparsedPublicKey, ED25519};
+
+fn verify_release(key: &[u8], url: &str, digest: &str, sig: &[u8]) -> Result<(), String> {
+    let message = format!("jarvis-update-v1\n{url}\n{digest}\n");
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(message.as_bytes(), sig)
+        .map_err(|_| "Assinatura da atualização inválida. Instalação cancelada.".into())
+}
+fn trusted_key() -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    option_env!("JARVIS_UPDATE_PUBLIC_KEY")
+        .and_then(|k| base64::engine::general_purpose::STANDARD.decode(k).ok())
+        .filter(|k| k.len() == 32)
+        .ok_or_else(|| {
+            "Atualização automática indisponível: chave pública do editor ausente.".into()
+        })
+}
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -49,6 +67,15 @@ pub struct UpdateProgressEvent {
 }
 
 /// Normaliza e compara duas strings de versão (`v8.0.0`, `8.1.0`, etc.).
+fn stable_tag(v: &str) -> bool {
+    let Some(core) = v.strip_prefix('v') else {
+        return false;
+    };
+    core.split('.').count() == 3
+        && core
+            .split('.')
+            .all(|p| p.parse::<u32>().is_ok_and(|n| n.to_string() == p))
+}
 pub fn compare_semver(current: &str, latest: &str) -> Ordering {
     fn parse_parts(v: &str) -> Vec<u64> {
         v.trim()
@@ -206,13 +233,29 @@ pub async fn check_for_update() -> Result<UpdateCheckResult, String> {
 /// Baixa o instalador oficial do GitHub Releases com progresso em tempo real e inicia a instalação.
 pub async fn download_and_launch_installer(
     app: &AppHandle,
+    data_dir: &std::path::Path,
     download_url: &str,
     file_name: &str,
 ) -> Result<String, String> {
     let valid_url = validate_release_asset_url(download_url)?;
+    let key = trusted_key()?;
     let safe_name = sanitize_installer_filename(file_name);
+    let parts: Vec<_> = valid_url.path().split('/').collect();
+    if valid_url.host_str() != Some("github.com")
+        || valid_url.query().is_some()
+        || valid_url.fragment().is_some()
+        || !valid_url.username().is_empty()
+        || valid_url.password().is_some()
+        || valid_url.port().is_some()
+        || parts.len() != 7
+        || !stable_tag(parts[5])
+        || parts[6] != safe_name
+        || compare_semver(env!("CARGO_PKG_VERSION"), parts[5]) != Ordering::Less
+    {
+        return Err("Versão ou destino de atualização inválido.".into());
+    }
 
-    let update_dir: PathBuf = std::env::temp_dir().join("jarvis-updater");
+    let update_dir: PathBuf = std::env::temp_dir().join(format!("jarvis-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&update_dir)
         .map_err(|e| format!("Falha ao preparar pasta temporária de atualização: {e}"))?;
     let dest_path = update_dir.join(&safe_name);
@@ -247,6 +290,26 @@ pub async fn download_and_launch_installer(
         .build()
         .map_err(|e| format!("Falha ao iniciar cliente de download: {e}"))?;
 
+    let mut signature = client
+        .get(format!("{download_url}.sig"))
+        .send()
+        .await
+        .and_then(|v| v.error_for_status())
+        .map_err(|_| "Assinatura do instalador indisponível.")?;
+    let mut sig = Vec::new();
+    while let Some(piece) = signature
+        .chunk()
+        .await
+        .map_err(|_| "Assinatura incompleta.")?
+    {
+        if sig.len() + piece.len() > 64 {
+            return Err("Tamanho de assinatura inválido.".into());
+        }
+        sig.extend_from_slice(&piece)
+    }
+    if sig.len() != 64 {
+        return Err("Assinatura incompleta.".into());
+    }
     let resp = client
         .get(valid_url)
         .send()
@@ -280,6 +343,9 @@ pub async fn download_and_launch_installer(
                 }
             }
         }
+        if downloaded_bytes + chunk.len() as u64 > 512 * 1024 * 1024 {
+            return Err("Instalador acima do limite.".into());
+        }
         hasher.update(&chunk);
         file.write_all(&chunk)
             .map_err(|e| format!("Erro ao gravar instalador em disco: {e}"))?;
@@ -311,6 +377,17 @@ pub async fn download_and_launch_installer(
         );
     }
 
+    let sha256_hex = format!("{:X}", hasher.finalize());
+    if let Err(e) = verify_release(&key, download_url, &sha256_hex, &sig) {
+        let _ = fs::remove_file(&dest_path);
+        return Err(e);
+    }
+    let mut disk = fs::File::open(&dest_path).map_err(|e| e.to_string())?;
+    let mut verify = Sha256::new();
+    std::io::copy(&mut disk, &mut verify).map_err(|e| e.to_string())?;
+    if format!("{:X}", verify.finalize()) != sha256_hex {
+        return Err("Arquivo modificado durante a verificação.".into());
+    }
     let _ = app.emit(
         "jarvis:update-progress",
         UpdateProgressEvent {
@@ -321,26 +398,67 @@ pub async fn download_and_launch_installer(
         },
     );
 
-    let sha256_hex = format!("{:X}", hasher.finalize());
-
+    let previous = std::env::current_exe().map_err(|e| e.to_string())?;
+    let backup = preserve_binary(&previous, data_dir)?;
     std::process::Command::new(&dest_path)
         .spawn()
         .map_err(|e| format!("Falha ao iniciar o instalador '{}': {e}", safe_name))?;
 
     Ok(format!(
-        "Instalador '{}' baixado ({:.2} MB, SHA-256: {}…) e iniciado.",
+        "Instalador '{}' baixado ({:.2} MB, SHA-256: {}…) e iniciado. Cópia anterior em {}.",
         safe_name,
         downloaded_bytes as f64 / (1024.0 * 1024.0),
-        &sha256_hex[..16]
+        &sha256_hex[..16],
+        backup.display()
     ))
 }
 
+fn preserve_binary(previous: &std::path::Path, dir: &std::path::Path) -> Result<PathBuf, String> {
+    let bytes = fs::read(previous).map_err(|e| e.to_string())?;
+    let digest = format!("{:X}", Sha256::digest(&bytes));
+    let backup = dir.join("rollback").join(format!(
+        "Jarvis-{}-{digest}.exe.bak",
+        env!("CARGO_PKG_VERSION")
+    ));
+    crate::private_store::atomic(&backup, &bytes)?;
+    if fs::read(&backup).map_err(|e| e.to_string())? != bytes {
+        return Err("Falha ao verificar cópia anterior.".into());
+    }
+    Ok(backup)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn preserves_previous_version() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let src = dir.join("fixture");
+        assert!(preserve_binary(&src, &dir).is_err());
+        crate::private_store::atomic(&src, b"test").unwrap();
+        let dst = preserve_binary(&src, &dir).unwrap();
+        assert_eq!(fs::read(dst).unwrap(), b"test");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn signed_release_binds_url_and_bytes() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
+        let sig = pair.sign(b"jarvis-update-v1\nurl\nABC\n");
+        let k = pair.public_key().as_ref();
+        assert!(verify_release(k, "url", "ABC", sig.as_ref()).is_ok());
+        assert!(verify_release(k, "url", "DEF", sig.as_ref()).is_err());
+        assert!(verify_release(k, "other", "ABC", sig.as_ref()).is_err());
+        assert!(verify_release(k, "url", "ABC", &[]).is_err());
+    }
+
+    #[test]
     fn semver_comparison_handles_prefixes_and_patches() {
+        assert!(stable_tag("v8.0.1"));
+        for bad in ["8.0.1", "v09.1.0", "v8.1", "v9.1.0-rc", "v9.1.0+dev"] {
+            assert!(!stable_tag(bad));
+        }
         assert_eq!(compare_semver("8.0.0", "v8.0.0"), Ordering::Equal);
         assert_eq!(compare_semver("v8.0.0", "v8.0.1"), Ordering::Less);
         assert_eq!(compare_semver("8.1.0", "8.0.9"), Ordering::Greater);

@@ -25,6 +25,13 @@ const navigate=async(name)=>{
 const errors=[]; p.on('pageerror',e=>{errors.push(String(e));console.log('ERROR',String(e))});
 async function ready(){await p.goto(server.resolvedUrls.local[0]+'?app=1');await p.locator('.composer textarea').waitFor({timeout:30000});await p.evaluate(()=>document.fonts.ready);}
 await ready();
+await p.getByRole('textbox',{name:'Mensagem'}).fill('fechar navegador');
+await p.getByRole('textbox',{name:'Mensagem'}).press('Enter');
+await p.locator('.console-thread .response-hud').first().waitFor();
+await button('Abrir navegação').click();
+assert.equal(await button('Navegador').count(),0);
+await button('Fechar navegação').click();
+await button('Nova conversa').click();
 await p.waitForTimeout(800);
 const state=await p.evaluate(()=>({canvas:document.querySelectorAll('.core-viewport canvas').length,fallback:!!document.querySelector('.stage-fallback'),innerWidth,innerHeight}));
 console.log('STAGE',state);

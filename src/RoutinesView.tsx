@@ -219,12 +219,24 @@ export function RoutinesView({
                           : `A cada ${r.intervalMinutes ?? 60} min`}
                       </span>
                       <strong>{r.name}</strong>
+                      {!!r.history?.length && <details>
+                        <summary>Histórico ({r.history.length})</summary>
+                        {r.history.map(h => <p key={h.id}>
+                          {new Date(h.at).toLocaleString("pt-BR")} · {({
+                            done: "Resposta registrada", failed: "Falhou", cancelled: "Cancelada", interrupted: "Interrompida",
+                          })[h.status]}
+                        </p>)}
+                      </details>}
+                      {r.runStatus && <small role="status">{{queued:"Na fila",running:"Executando",done:"Resposta registrada",failed:"Falhou",cancelled:"Cancelada",interrupted:"Interrompida · revise antes de reativar"}[r.runStatus]}</small>}
                     </div>
                     <div className="routine-card-actions">
                       <button
                         type="button"
                         className="mini-btn"
-                        onClick={() => onRunPrompt(r.prompt)}
+                        disabled={r.runStatus === "queued" || r.runStatus === "running"}
+                        onClick={() => {
+                          if (!r.lastRunAt || window.confirm("Repetir esta rotina agora? Ações anteriores podem ter sido concluídas.")) onRunPrompt(r.prompt);
+                        }}
                         title="Executar agora"
                         aria-label={`Executar rotina ${r.name}`}
                       >

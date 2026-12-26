@@ -63,8 +63,8 @@ async function opened(p, kind, status = /ready|empty|error|loading/) {
     p,
     async () => {
       if (await panel.getAttribute("data-kind") !== kind) return false;
-      const feedback = panel.locator(".context-feedback");
-      const dataStatus = await feedback.count() ? await feedback.getAttribute("data-status") : "ready";
+      // The loading node can disappear between separate count and attribute calls.
+      const dataStatus = await panel.evaluate(el => el.querySelector(".context-feedback")?.getAttribute("data-status") ?? "ready");
       return status.test(dataStatus ?? "");
     },
     "Context surface should resolve to the expected kind and state",
@@ -479,8 +479,12 @@ function installMockIpc() {
         sent.push({ command, url: args.url });
         return;
       }
+      if (command === "resolve_tool_approval" || command === "revert_file_change") {
+        sent.push({command, ...args});
+        return "OK";
+      }
       if (command === "send_message") {
-        sent.push({ command });
+        sent.push({ command, id: args.conversationId, occurrence: args.occurrence });
         return { id: args.conversationId, messages: [] };
       }
       if (command === "browser_sync_bounds") {
@@ -521,6 +525,40 @@ const mockNews = {
     { id: "qa-internal", title: "Endereço local não pode aparecer", summary: "Inválido", url: "http://127.0.0.1/foo" },
   ],
 };
+
+async function queuedWork(p) {
+  await ready(p);
+  await submit(p,"Teste de continuidade");
+  const turns=async()=> (await calls(p)).filter(v=>v.command==="send_message");
+  await assertEventually(p,async()=> (await turns()).length===1,"Initial turn");
+  const id=(await turns())[0].id;
+  const emit=(name,payload)=>p.evaluate(([n,v])=>window.__QA_CONTEXT__.emit("jarvis:"+n,v),[name,{conversationId:id,...payload}]);
+  const finish=()=>emit("chat-event",{type:"done",message:{id:crypto.randomUUID(),role:"assistant",text:"primeira ação",timestamp:new Date().toISOString(),mode:"responding",tool_events:[]}});
+  for(const text of ["primeira ","ação"]) await emit("chat-event",{type:"delta",text});
+  await p.getByText("primeira ação",{exact:true}).first().waitFor();
+  const event={id:"routine",name:"Agenda",prompt:"Verificar horário",occurrence:crypto.randomUUID()};
+  await emit("routine-trigger",event);
+  await emit("routine-trigger",event);
+  await p.waitForTimeout(450);
+  assert.equal((await turns()).length,1);
+  await finish();
+  await assertEventually(p,async()=> (await turns()).length===2,"Queue resumes after done");
+  assert.equal((await turns())[1].occurrence,event.occurrence);
+  await finish();
+  await p.waitForTimeout(600);
+  assert.equal((await turns()).length,2);
+  for(const approvalId of ["one","two"]) await emit("tool-approval-request",{approvalId,toolName:"write_file",title:"Revisar",description:"Alteração local",argsSummary:"qa.txt"});
+  for(const approvalId of ["one","two"]) {
+    await exact(p,"Recusar").click();
+    await assertEventually(p,async()=> (await calls(p)).some(v=>v.approvalId===approvalId && v.approved===false),"Approval id rejected");
+  }
+  await emit("file-diff",{id:"snapshot",fileName:"qa.txt",path:"qa.txt",tool:"edit_file",existedBefore:true,oldContent:"alpha",newContent:"beta",timestamp:new Date().toISOString()});
+  await navigate(p,"Alterações");
+  await exact(p,"Desfazer alteração").click();
+  await assertEventually(p,async()=> (await calls(p)).some(v=>v.command==="revert_file_change"),"Undo entered IPC");
+  assert.deepEqual((await calls(p)).find(v=>v.command==="revert_file_change"),{command:"revert_file_change",id:"snapshot"});
+  console.log("PASS queued routine, deltas, independent denials and ID-only undo over mock IPC");
+}
 
 async function nativePath(p) {
   console.log("Testing desktop route against a local mock IPC boundary.");
@@ -592,10 +630,11 @@ async function nativePath(p) {
 
   // The same path must work for a voice event, not just clicks or typed input.
   await setNative(p, { kind: "notifications", title: "Notificações do Jarvis", status: "ready",
-    items: [{ id: "voice", title: "Timer de teste concluído", summary: "Recebido via IPC de teste.", priority: "important" }] });
+    items: [{ id: "timer:qa", title: "Foco", timestamp: new Date(Date.now()+60000).toISOString() }, { id: "voice", title: "Timer de teste concluído", summary: "Recebido via IPC de teste.", priority: "important" }] });
   await p.evaluate(() => window.__QA_CONTEXT__.emit("jarvis:wake-triggered", { command: "Mostre as notificações" }));
   const voice = await opened(p, "notifications", /ready/);
   await voice.getByText("Timer de teste concluído", { exact: true }).waitFor();
+  assert.match(await voice.getByRole("timer").innerText(), /^00:\d\d:\d\d$/);
   assert.equal(await voice.getAttribute("data-variant"), "priority", "A real important item changes notification composition");
   await dismissViaEscape(p, false);
   console.log("PASS empty/error handling and voice event routing.");
@@ -765,6 +804,7 @@ try {
     void record.dismiss();
   });
   await nativePath(nativePage);
+  await queuedWork(nativePage);
   await nativeMascotPath(nativePage);
   assert.deepEqual([...external], [], "No fixture network calls");
   assert.deepEqual(errors, [], "No uncaught page errors");

@@ -89,7 +89,7 @@ import {
   createRoutine,
   toggleRoutine,
   deleteRoutine,
-  onRoutineTrigger,
+  onRoutineTrigger, onRoutinesUpdated, onRoutineError, type RoutineTriggerEvent,
   onScreenCopilotTrigger,
   onCompanionSync,
   onApprovalResolved,
@@ -324,8 +324,11 @@ function App() {
   const [liveTools, setLiveTools] = useState<ToolTrace[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [pendingApproval, setPendingApproval] =
-    useState<ToolApprovalRequest | null>(null);
+  const [approvalQueue,setApprovalQueue]=useState<ToolApprovalRequest[]>([]);
+  const pendingApproval=approvalQueue[0] ?? null;
+  function forgetApproval(id:string){
+    setApprovalQueue(q=>q.filter(item=>item.approvalId!==id));
+  }
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
 
@@ -417,6 +420,32 @@ function App() {
   const mutedRef = useRef(muted);
   const themeRef = useRef<VisualTheme>(theme);
   const isStreamingRef = useRef(false);
+  const waiting = useRef(new Map<string,RoutineTriggerEvent>());
+  const draining = useRef(false);
+  const [queueVersion, updateQueue] = useState(0);
+  useEffect(() => {
+    if (isStreaming || draining.current || !waiting.current.size) return;
+    const timer = window.setTimeout(async () => {
+      if (isStreamingRef.current || draining.current) return;
+      if (modeRef.current === "thinking" || contextOpenRef.current || !activeConvIdRef.current) {
+        updateQueue(n=>n+1);
+        return;
+      }
+      const next=waiting.current.entries().next().value;
+      if (!next) return;
+      const [key,ev]=next;
+      draining.current=true;
+      try {
+        await submitText(ev.prompt, false, false, null, "background",ev.occurrence);
+      } catch(e){ setErrorBanner(String(e)); }
+      finally {
+        waiting.current.delete(key);
+        draining.current=false;
+        updateQueue(n=>n+1);
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  },[isStreaming,queueVersion]);
   const respondingModeRef = useRef<"responding" | "alert">("responding");
   const attachedImageRef = useRef<AttachedImage | null>(null);
   const attachedFilesRef = useRef<AttachedFile[]>([]);
@@ -596,7 +625,7 @@ function App() {
 
   async function handleRevertDiff(diff: FileDiffRecord) {
     try {
-      const msg = await revertFileChange(diff.path, diff.existedBefore, diff.oldContent);
+      const msg = await revertFileChange(diff.id);
       setFileDiffs((prev) =>
         prev.map((d) => (d.id === diff.id ? { ...d, reverted: true } : d)),
       );
@@ -711,7 +740,6 @@ function App() {
     }
     isStreamingRef.current = false;
     setIsStreaming(false);
-    setPendingApproval(null);
     getSpeechQueue().stop();
     await cancelChat().catch(() => {});
     setStreamingText("");
@@ -793,6 +821,7 @@ function App() {
     allowFromThinking = false,
     explicitImage?: { base64: string; mimeType: string } | null,
     source: "interaction" | "background" = "interaction",
+    occurrence?: string,
   ) {
     const baseText = (rawText ?? draft).trim();
     const pendingImg =
@@ -866,7 +895,6 @@ function App() {
     setOutgoing({ conversationId: convId, text: finalText, afterId: messages.at(-1)?.id });
     setStreamingText("");
     setLiveTools([]);
-    setPendingApproval(null);
     respondingModeRef.current = "responding";
 
     const speech = getSpeechQueue();
@@ -894,7 +922,7 @@ function App() {
       const imgPayload = pendingImg
         ? { base64: pendingImg.base64, mimeType: pendingImg.mimeType }
         : null;
-      const updated = await sendMessage(convId, finalText, imgPayload);
+      const updated = await sendMessage(convId, finalText, imgPayload, occurrence);
       setMessages(updated.messages);
       void refreshLists();
     } catch (err) {
@@ -913,7 +941,7 @@ function App() {
   async function handleLaunchAgent(role: AgentRole, name: string, task: string) {
     setErrorBanner(null);
     try {
-      const agentId = await startAgentTask(role, task);
+      const agentId = await startAgentTask(role, task, activeConvIdRef.current);
       setAgents((prev) => {
         if (prev.some((a) => a.id === agentId)) return prev;
         return [
@@ -1149,7 +1177,8 @@ function App() {
   async function handleApproval(approved: boolean, switchToAuto = false) {
     const req = pendingApproval;
     if (!req) return;
-    setPendingApproval(null);
+    if (switchToAuto && !window.confirm("Alterar o modo de permissão para Automático também nas próximas ações?")) return;
+    forgetApproval(req.approvalId);
     if (switchToAuto) {
       await updateAppConfig({ permission_mode: "auto" });
     }
@@ -1248,6 +1277,7 @@ function App() {
           const loaded = await getConversation(convs[0].id);
           if (active) {
             setActiveConvId(loaded.id);
+            setActiveProjectId(loaded.project_id ?? null);
             activeConvIdRef.current = loaded.id;
             setMessages(loaded.messages);
           }
@@ -1493,6 +1523,10 @@ function App() {
 
     safeBind(
       onAgentCompletedSummary((ev) => {
+      if (isTauri && (!ev.owner || ev.owner !== activeConvIdRef.current)) {
+        notifyMascot("Missão concluída no painel de agentes.", "cheer");
+        return;
+      }
       notifyMascot(ev.spokenSummary, "cheer");
       const summaryText = `**Resumo do agente ${ev.agentName}:**\n\n${ev.cardSummary}`;
       setMessages((prev) => [
@@ -1654,8 +1688,7 @@ function App() {
       } else if (ev.type === "done") {
         isStreamingRef.current = false;
         setIsStreaming(false);
-        setPendingApproval(null);
-        setStreamingText("");
+            setStreamingText("");
         setLiveTools([]);
         setMessages((prev) => [...prev, ev.message]);
         void refreshLists();
@@ -1687,16 +1720,14 @@ function App() {
       } else if (ev.type === "cancelled") {
         isStreamingRef.current = false;
         setIsStreaming(false);
-        setPendingApproval(null);
-        setStreamingText("");
+            setStreamingText("");
         setLiveTools([]);
         getSpeechQueue().stop();
         activate("idle");
       } else if (ev.type === "error") {
         isStreamingRef.current = false;
         setIsStreaming(false);
-        setPendingApproval(null);
-        setStreamingText("");
+            setStreamingText("");
         setLiveTools([]);
         getSpeechQueue().stop();
         setErrorBanner(ev.error);
@@ -1708,7 +1739,7 @@ function App() {
 
     safeBind(
       onToolApproval((req) => {
-        setPendingApproval(req);
+        setApprovalQueue(q=>q.some(v=>v.approvalId===req.approvalId)?q:[...q,req]);
       }),
     );
 
@@ -1850,13 +1881,16 @@ function App() {
 
     safeBind(
       onRoutineTrigger((ev) => {
-        notifyMascot(`⏰ Rotina automática: ${ev.name}`, "cheer");
+        const key=ev.occurrence ?? ev.id;
+        if (waiting.current.has(key)) return;
+        waiting.current.set(key,ev);
+        updateQueue(n=>n+1);
+        notifyMascot("Na fila: "+ev.name, "cheer");
         void listRoutines().then(setRoutines).catch(() => {});
-        if (!isStreamingRef.current) {
-          void submitText(ev.prompt, false, false, null, "background");
-        }
       }),
     );
+    safeBind(onRoutineError(setErrorBanner));
+    safeBind(onRoutinesUpdated(() => void listRoutines().then(setRoutines).catch(() => {})));
 
     safeBind(
       onScreenCopilotTrigger((ev) => {
@@ -1894,8 +1928,8 @@ function App() {
     );
 
     safeBind(
-      onApprovalResolved(() => {
-        setPendingApproval(null);
+      onApprovalResolved(({approvalId}) => {
+        forgetApproval(approvalId);
       }),
     );
 
@@ -2389,7 +2423,7 @@ function App() {
               <div className="approval-card" role="alertdialog" aria-label="Aprovação de ação">
                 <div className="approval-head">
                   <ShieldAlert />
-                  <strong>{pendingApproval.title}</strong>
+                  <strong>{pendingApproval.title}{approvalQueue.length>1 ? " · 1 de "+approvalQueue.length : ""}</strong>
                 </div>
                 {pendingApproval.argsSummary && (
                   <code>{pendingApproval.argsSummary}</code>
@@ -2642,7 +2676,7 @@ function App() {
           activeConversationId={activeConvId}
           activeProjectId={activeProjectId}
           messages={messages}
-          memories={memories}
+          memories={memories.filter(m=>(m.project_id ?? null)===activeProjectId)}
           onSelectConversation={(id) => {
             setWorkspaceView("core");
             void loadConversation(id);
@@ -2699,14 +2733,15 @@ function App() {
             }
           }}
           onDeleteProject={async (id) => {
-            await deleteProject(id);
+            const purge = window.confirm("Apagar também as memórias deste projeto? Cancelar mantém as memórias. O histórico de conversas será preservado.");
+            await deleteProject(id, purge);
             if (activeProjectId === id) {
               setActiveProjectId(null);
             }
             await refreshLists();
           }}
           onAddMemory={async (content) => {
-            await addMemory(content);
+            await addMemory(content,activeProjectId);
             await refreshLists();
           }}
           onQuickPrompt={(prompt) => {

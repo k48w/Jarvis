@@ -14,6 +14,7 @@ export interface ContextItem {
   source?: string;
   url?: string;
   timestamp?: string;
+  activity?: "timer" | "elapsed" | "routine" | "agent";
   priority?: ContextPriority;
 }
 
@@ -142,6 +143,8 @@ export function sanitizeContextPayload(
     const priority = item.priority === "important" || item.priority === "normal" ? item.priority : undefined;
     items.push({
       id, title, summary,
+      ...(kind === "notifications" && /^(timer|elapsed|routine|agent):/.test(id)
+        ? { activity: id.split(":")[0] as ContextItem["activity"] } : {}),
       ...(source && { source }),
       ...(url && { url }),
       ...(timestamp && { timestamp }),

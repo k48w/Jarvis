@@ -476,7 +476,8 @@ async fn get_notifications(state: &AppState) -> ContextPayload {
             check_permission_policy(
                 cfg.permission_mode,
                 ToolRisk::Read,
-                "list_routines",
+                // Only local titles and states. Full prompts need separate tool consent.
+                "routine_notification_metadata",
                 cfg.web_search_enabled,
             ),
             PermissionDecision::Allow
@@ -513,7 +514,19 @@ async fn get_notifications(state: &AppState) -> ContextPayload {
                     &routine.id,
                     &routine.name,
                     "Rotina",
-                    "O agendador registrou o disparo; execução não confirmada.",
+                    match routine.run_status.as_deref() {
+                        Some("queued") => "Na fila, aguardando disponibilidade.",
+                        Some("running") => "Em execução.",
+                        Some("interrupted") => {
+                            "Interrompida. Confira o resultado antes de reativar."
+                        }
+                        Some("done") => {
+                            "Resposta registrada. Consulte o histórico para conferir as ações."
+                        }
+                        Some("failed") => "Falha na execução. Consulte o histórico.",
+                        Some("cancelled") => "Execução cancelada.",
+                        _ => "O agendador registrou o disparo; execução não confirmada.",
+                    },
                     "Rotina acionada",
                     Some(&date.to_rfc3339()),
                     false,
@@ -684,6 +697,7 @@ mod tests {
         }
         assert!(state.cancel_timer_by_id("cancelled").await);
         state.agent_runs.lock().await.push(AgentRunSnapshot {
+            owner: None,
             id: "agent:test".to_string(),
             role: "test".to_string(),
             name: "Pesquisa".to_string(),

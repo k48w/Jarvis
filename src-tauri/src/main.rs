@@ -37,9 +37,12 @@ mod llm;
 mod mcp;
 mod mic;
 mod oauth;
+mod private_store;
+mod process_guard;
 mod routines;
 mod state;
 mod storage;
+mod stream;
 mod terminal;
 mod tools;
 mod tts;
@@ -177,6 +180,17 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
+async fn require_local(window: &tauri::WebviewWindow, state: &AppState) -> Result<(), String> {
+    if window.label() != "main"
+        || matches!(
+            state.config.read().await.permission_mode,
+            config::PermissionMode::Safe
+        )
+    {
+        return Err("Ação local bloqueada. Verifique a janela e o modo de permissão.".into());
+    }
+    Ok(())
+}
 #[tauri::command]
 async fn get_config(state: State<'_, Arc<AppState>>) -> Result<AppConfig, String> {
     Ok(state.config.read().await.clone())
@@ -334,7 +348,10 @@ async fn add_project(
     name: Option<String>,
 ) -> Result<ProjectItem, String> {
     let item = storage::add_project(&state.data_dir, &path, name.as_deref())?;
-    let auto_sync = state.config.read().await.kb_auto_sync_projects;
+    let auto_sync = {
+        let cfg = state.config.read().await;
+        cfg.kb_auto_sync_projects && cfg.permission_mode != config::PermissionMode::Safe
+    };
     if auto_sync {
         let data_dir = state.data_dir.clone();
         let proj_path = item.path.clone();
@@ -350,8 +367,12 @@ async fn add_project(
 }
 
 #[tauri::command]
-async fn delete_project(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
-    storage::delete_project(&state.data_dir, &id)
+async fn delete_project(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    purge_memories: Option<bool>,
+) -> Result<(), String> {
+    storage::delete_project(&state.data_dir, &id, purge_memories.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -454,8 +475,9 @@ async fn list_memories(state: State<'_, Arc<AppState>>) -> Result<Vec<MemoryItem
 async fn add_memory(
     state: State<'_, Arc<AppState>>,
     content: String,
+    project_id: Option<String>,
 ) -> Result<MemoryItem, String> {
-    storage::add_memory(&state.data_dir, &content)
+    storage::remember(&state.data_dir, &content, project_id)
 }
 
 #[tauri::command]
@@ -469,20 +491,15 @@ pub(crate) async fn dispatch_chat_turn(
     conversation_id: String,
     text: String,
     attachment: Option<ImageAttachment>,
+    occurrence: Option<String>,
 ) -> Result<Conversation, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err("Mensagem vazia".to_string());
     }
 
-    let cleared_ids = state_arc.cancel_all_pending_approvals().await;
-    for cid in cleared_ids {
-        let _ = app.emit(
-            "jarvis:approval-resolved",
-            json!({ "approvalId": cid, "approved": false }),
-        );
-    }
-
+    // Each pending approval listens to its own cancellation token. A new chat
+    // must not dismiss requests owned by independently running agents.
     let stored_text = if attachment.is_some() {
         format!("{trimmed}\n[Captura de tela anexada]")
     } else {
@@ -528,8 +545,23 @@ pub(crate) async fn dispatch_chat_turn(
             );
         }
 
+        let finish = |status: &str| {
+            if let Some(key) = occurrence.as_deref() {
+                if routines::finish(&state_arc.data_dir, key, status).is_err() {
+                    let _ = app.emit(
+                        "jarvis:routine-error",
+                        "Falha ao registrar resultado da rotina.",
+                    );
+                } else {
+                    let _ = app.emit("jarvis:routines-updated", ());
+                }
+            }
+        };
         match result {
             Ok((reply_text, response_mode, traces)) => {
+                let failed = traces
+                    .iter()
+                    .any(|t| !matches!(t.status.as_str(), "ok" | "done"));
                 let assistant_msg = StoredMessage {
                     id: Uuid::new_v4().to_string(),
                     role: "assistant".to_string(),
@@ -541,6 +573,7 @@ pub(crate) async fn dispatch_chat_turn(
                 match storage::append_message(&state_arc.data_dir, &conv_id, assistant_msg.clone())
                 {
                     Ok(_) => {
+                        finish(if failed { "failed" } else { "done" });
                         let _ = app.emit(
                             "jarvis:chat-event",
                             json!({
@@ -551,6 +584,7 @@ pub(crate) async fn dispatch_chat_turn(
                         );
                     }
                     Err(e) => {
+                        finish("failed");
                         let _ = app.emit(
                             "jarvis:chat-event",
                             json!({
@@ -563,6 +597,7 @@ pub(crate) async fn dispatch_chat_turn(
                 }
             }
             Err(err) if err == "CANCELLED" => {
+                finish("cancelled");
                 let _ = app.emit(
                     "jarvis:chat-event",
                     json!({
@@ -572,6 +607,7 @@ pub(crate) async fn dispatch_chat_turn(
                 );
             }
             Err(err) => {
+                finish("failed");
                 let _ = app.emit(
                     "jarvis:chat-event",
                     json!({
@@ -595,6 +631,7 @@ async fn send_message(
     text: String,
     image_base64: Option<String>,
     image_mime: Option<String>,
+    occurrence: Option<String>,
 ) -> Result<Conversation, String> {
     let attachment = image_base64
         .map(|b| b.trim().to_string())
@@ -607,19 +644,29 @@ async fn send_message(
             data_base64,
         });
 
-    dispatch_chat_turn(app, Arc::clone(&state), conversation_id, text, attachment).await
+    if let Some(key) = occurrence.as_deref() {
+        routines::claim(&state.data_dir, key)?
+    }
+    let result = dispatch_chat_turn(
+        app,
+        Arc::clone(&state),
+        conversation_id,
+        text,
+        attachment,
+        occurrence.clone(),
+    )
+    .await;
+    if result.is_err() {
+        if let Some(key) = occurrence.as_deref() {
+            routines::finish(&state.data_dir, key, "failed")?
+        }
+    }
+    result
 }
 
 #[tauri::command]
-async fn cancel_chat(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn cancel_chat(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.cancel_active_chat().await;
-    let cleared = state.cancel_all_pending_approvals().await;
-    for cid in cleared {
-        let _ = app.emit(
-            "jarvis:approval-resolved",
-            json!({ "approvalId": cid, "approved": false }),
-        );
-    }
     Ok(())
 }
 
@@ -940,12 +987,21 @@ struct BrowserPageOutput {
 
 #[tauri::command]
 async fn start_agent_task(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     role: String,
     task: String,
+    conversation_id: Option<String>,
 ) -> Result<String, String> {
-    llm::spawn_background_agent(&app, &state, &role, None, &task).await
+    require_local(&window, &state).await?;
+
+    if let Some(ref id) = conversation_id {
+        storage::get_conversation(&state.data_dir, id)?;
+    }
+    let result =
+        llm::spawn_background_agent(&app, &state, &role, None, &task, conversation_id).await?;
+    Ok(result.trim_start_matches("ALREADY_RUNNING:").to_owned())
 }
 
 #[tauri::command]
@@ -961,7 +1017,13 @@ async fn cancel_agent_task(
 }
 
 #[tauri::command]
-async fn capture_screen(app: AppHandle) -> Result<ScreenCaptureOutput, String> {
+async fn capture_screen(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<ScreenCaptureOutput, String> {
+    require_local(&window, &state).await?;
+
     let _guard = tools::acquire_screen_capture_guard(&app).await;
     let (width, height, _rw, _rh, data_base64) =
         tokio::task::spawn_blocking(tools::capture_desktop_screen_blocking)
@@ -1046,10 +1108,14 @@ async fn fetch_browser_page(
 
 #[tauri::command]
 async fn open_native_browser_window(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     _app: AppHandle,
     url: String,
     title: Option<String>,
 ) -> Result<(), String> {
+    require_local(&window, &state).await?;
+
     let _ = title;
     let parsed = tools::validate_public_http_url(&url).await?;
     open::that(parsed.as_str()).map_err(|e| format!("Falha ao abrir no navegador padrão: {e}"))?;
@@ -1081,25 +1147,37 @@ async fn browser_status(app: AppHandle) -> Result<browser::BrowserStatus, String
 
 #[tauri::command]
 async fn browser_inspect_live(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     show_overlay: Option<bool>,
 ) -> Result<browser::BrowserInspectResult, String> {
+    require_local(&window, &state).await?;
+
     browser::inspect_page(&app, show_overlay.unwrap_or(false)).await
 }
 
 #[tauri::command]
 async fn browser_navigate(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     url: String,
 ) -> Result<browser::BrowserInspectResult, String> {
+    require_local(&window, &state).await?;
+
     browser::navigate(&app, &url).await
 }
 
 #[tauri::command]
 async fn browser_snapshot(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     show_overlay: Option<bool>,
 ) -> Result<browser::BrowserSnapshot, String> {
+    require_local(&window, &state).await?;
+
     browser::capture_snapshot(&app, show_overlay.unwrap_or(false)).await
 }
 
@@ -1120,6 +1198,8 @@ async fn browser_reload(app: AppHandle) -> Result<browser::BrowserStatus, String
 
 #[tauri::command]
 async fn browser_click(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     element_id: Option<u32>,
     text: Option<String>,
@@ -1127,12 +1207,16 @@ async fn browser_click(
     y: Option<f64>,
     show_overlay: Option<bool>,
 ) -> Result<browser::BrowserInspectResult, String> {
+    require_local(&window, &state).await?;
+
     let _ = browser::click(&app, element_id, text.as_deref(), x, y).await?;
     browser::inspect_page(&app, show_overlay.unwrap_or(false)).await
 }
 
 #[tauri::command]
 async fn browser_type(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     text: String,
     element_id: Option<u32>,
@@ -1141,6 +1225,8 @@ async fn browser_type(
     press_enter: Option<bool>,
     show_overlay: Option<bool>,
 ) -> Result<browser::BrowserInspectResult, String> {
+    require_local(&window, &state).await?;
+
     let _ = browser::type_text(
         &app,
         &text,
@@ -1166,16 +1252,25 @@ async fn browser_scroll(
 
 #[tauri::command]
 async fn browser_press_key(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     key: String,
     show_overlay: Option<bool>,
 ) -> Result<browser::BrowserInspectResult, String> {
+    require_local(&window, &state).await?;
+
     let _ = browser::press_key(&app, &key).await?;
     browser::inspect_page(&app, show_overlay.unwrap_or(false)).await
 }
 
 #[tauri::command]
-async fn read_clipboard_content() -> Result<tools::ClipboardContent, String> {
+async fn read_clipboard_content(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<tools::ClipboardContent, String> {
+    require_local(&window, &state).await?;
+
     tokio::task::spawn_blocking(tools::read_clipboard_blocking)
         .await
         .map_err(|e| format!("Falha ao ler área de transferência: {e}"))?
@@ -1183,15 +1278,15 @@ async fn read_clipboard_content() -> Result<tools::ClipboardContent, String> {
 
 #[tauri::command]
 async fn revert_file_change(
-    path: String,
-    existed_before: bool,
-    old_content: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    id: String,
 ) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        tools::revert_file_change_blocking(&path, existed_before, &old_content)
-    })
-    .await
-    .map_err(|e| format!("Falha ao reverter arquivo: {e}"))?
+    require_local(&window, &state).await?;
+    let dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || tools::changes::restore(&dir, &id))
+        .await
+        .map_err(|e| format!("Falha ao reverter arquivo: {e}"))?
 }
 
 #[tauri::command]
@@ -1293,7 +1388,13 @@ async fn mascot_action(app: AppHandle, action: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn get_git_repo_status(path: String) -> Result<tools::GitRepoStatus, String> {
+async fn get_git_repo_status(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<tools::GitRepoStatus, String> {
+    require_local(&window, &state).await?;
+
     tokio::task::spawn_blocking(move || tools::git_repo_status_blocking(&path))
         .await
         .map_err(|e| format!("Falha ao ler status Git: {e}"))
@@ -1301,7 +1402,14 @@ async fn get_git_repo_status(path: String) -> Result<tools::GitRepoStatus, Strin
 }
 
 #[tauri::command]
-async fn git_commit_workspace(path: String, message: String) -> Result<String, String> {
+async fn git_commit_workspace(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    message: String,
+) -> Result<String, String> {
+    require_local(&window, &state).await?;
+
     tokio::task::spawn_blocking(move || tools::git_commit_blocking(&path, &message))
         .await
         .map_err(|e| format!("Falha ao commitar alterações: {e}"))
@@ -1328,11 +1436,15 @@ async fn append_assistant_note(
 
 #[tauri::command]
 async fn run_terminal_command(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     ctrl: State<'_, Arc<terminal::TerminalController>>,
     command: String,
     cwd: Option<String>,
 ) -> Result<String, String> {
+    require_local(&window, &state).await?;
+
     terminal::start_streaming_command(&app, &ctrl, command, cwd).await
 }
 
@@ -1497,10 +1609,13 @@ async fn list_knowledge_sources(
 
 #[tauri::command]
 async fn index_knowledge_path(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     path: String,
     name: Option<String>,
 ) -> Result<knowledge::KnowledgeSourceSummary, String> {
+    require_local(&window, &state).await?;
+
     let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || knowledge::index_path(&data_dir, &path, name))
         .await
@@ -1538,11 +1653,15 @@ async fn check_app_update() -> Result<updater::UpdateCheckResult, String> {
 
 #[tauri::command]
 async fn install_app_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     download_url: String,
     file_name: String,
 ) -> Result<String, String> {
-    updater::download_and_launch_installer(&app, &download_url, &file_name).await
+    require_local(&window, &state).await?;
+
+    updater::download_and_launch_installer(&app, &state.data_dir, &download_url, &file_name).await
 }
 
 #[tauri::command]
@@ -1559,8 +1678,11 @@ async fn list_local_models(
 
 #[tauri::command]
 async fn reindex_all_knowledge(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<knowledge::KnowledgeSourceSummary>, String> {
+    require_local(&window, &state).await?;
+
     let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || knowledge::reindex_all_sources(&data_dir))
         .await
@@ -1625,6 +1747,7 @@ async fn list_mcp_servers(
 
 #[tauri::command]
 async fn save_mcp_server(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     name: String,
     transport: String,
@@ -1633,6 +1756,8 @@ async fn save_mcp_server(
     url: Option<String>,
     enabled: Option<bool>,
 ) -> Result<Vec<mcp::McpServerStatus>, String> {
+    require_local(&window, &state).await?;
+
     mcp::upsert_server(
         &state.data_dir,
         &name,
@@ -1640,19 +1765,24 @@ async fn save_mcp_server(
         command,
         args.unwrap_or_default(),
         url,
-        enabled.unwrap_or(true),
+        enabled.unwrap_or(false),
     )?;
-    Ok(mcp::refresh_mcp_tools(&state.http, &state.data_dir, &state.mcp_cache).await)
+    state.mcp_cache.tools.write().await.clear();
+    list_mcp_servers(state).await
 }
 
 #[tauri::command]
 async fn toggle_mcp_server(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     id: String,
     enabled: bool,
 ) -> Result<Vec<mcp::McpServerStatus>, String> {
+    require_local(&window, &state).await?;
+
     mcp::toggle_server(&state.data_dir, &id, enabled)?;
-    Ok(mcp::refresh_mcp_tools(&state.http, &state.data_dir, &state.mcp_cache).await)
+    state.mcp_cache.tools.write().await.clear();
+    list_mcp_servers(state).await
 }
 
 #[tauri::command]
@@ -1661,18 +1791,27 @@ async fn delete_mcp_server(
     id: String,
 ) -> Result<Vec<mcp::McpServerStatus>, String> {
     mcp::delete_server(&state.data_dir, &id)?;
-    Ok(mcp::refresh_mcp_tools(&state.http, &state.data_dir, &state.mcp_cache).await)
+    state.mcp_cache.tools.write().await.clear();
+    list_mcp_servers(state).await
 }
 
 #[tauri::command]
 async fn refresh_mcp_servers(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
+    approved: bool,
 ) -> Result<Vec<mcp::McpServerStatus>, String> {
+    require_local(&window, &state).await?;
+    if !approved {
+        return Err("Confirme os servidores antes de iniciar a descoberta.".into());
+    }
     Ok(mcp::refresh_mcp_tools(&state.http, &state.data_dir, &state.mcp_cache).await)
 }
 
 #[tauri::command]
 async fn start_screen_copilot(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
     app: AppHandle,
     copilot_ctrl: State<'_, Arc<copilot::ScreenCopilotController>>,
     target_window: Option<String>,
@@ -1680,6 +1819,8 @@ async fn start_screen_copilot(
     threshold_pct: Option<f32>,
     focus_goal: Option<String>,
 ) -> Result<copilot::ScreenCopilotStatus, String> {
+    require_local(&window, &state).await?;
+
     Ok(copilot_ctrl
         .start(
             app,
@@ -1823,15 +1964,8 @@ fn main() {
             }
             app.manage(Arc::clone(&companion_state));
             routines::start_routines_scheduler(app.handle().clone(), app_state.data_dir.clone());
+            clip_history.set_paused(true);
             clipboard_history::start_clipboard_watcher(app.handle().clone(), clip_history);
-            {
-                let st_mcp = Arc::clone(&app_state);
-                tauri::async_runtime::spawn(async move {
-                    let _ =
-                        mcp::refresh_mcp_tools(&st_mcp.http, &st_mcp.data_dir, &st_mcp.mcp_cache)
-                            .await;
-                });
-            }
             companion::start_companion_server(
                 app.handle().clone(),
                 Arc::clone(&app_state),
@@ -1886,115 +2020,130 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            get_config,
-            save_config,
-            get_key_status,
-            save_api_key,
-            clear_api_key,
-            test_connection,
-            update_global_shortcut,
-            list_conversations,
-            get_conversation,
-            create_conversation,
-            set_conversation_project,
-            rename_conversation,
-            delete_conversation,
-            list_projects,
-            add_project,
-            delete_project,
-            pick_project_folder,
-            toggle_fullscreen,
-            get_fullscreen,
-            list_memories,
-            add_memory,
-            delete_memory,
-            send_message,
-            cancel_chat,
-            resolve_tool_approval,
-            get_context_snapshot,
-            list_active_timers,
-            cancel_timer,
-            list_elevenlabs_voices,
-            synthesize_speech,
-            transcribe_audio,
-            list_microphones,
-            start_native_mic_recording,
-            stop_native_mic_recording,
-            start_native_mic_test,
-            stop_native_mic_test,
-            set_native_wake_word,
-            set_native_wake_paused,
-            get_chatgpt_auth_status,
-            start_chatgpt_login,
-            logout_chatgpt,
-            list_chatgpt_models,
-            get_google_auth_status,
-            import_google_oauth_json,
-            start_google_login,
-            logout_google,
-            start_agent_task,
-            cancel_agent_task,
-            capture_screen,
-            fetch_browser_page,
-            open_native_browser_window,
-            browser_sync_bounds,
-            browser_set_visible,
-            browser_status,
-            browser_inspect_live,
-            browser_navigate,
-            browser_snapshot,
-            browser_back,
-            browser_forward,
-            browser_reload,
-            browser_click,
-            browser_type,
-            browser_scroll,
-            browser_press_key,
-            read_clipboard_content,
-            revert_file_change,
-            set_mascot_visible,
-            sync_mascot_state,
-            mascot_action,
-            get_git_repo_status,
-            git_commit_workspace,
-            append_assistant_note,
-            run_terminal_command,
-            cancel_terminal_command,
-            list_skills,
-            save_skill,
-            delete_skill,
-            list_routines,
-            create_routine,
-            toggle_routine,
-            delete_routine,
-            get_companion_info,
-            set_companion_enabled,
-            set_companion_lan_enabled,
-            set_companion_external_url,
-            regenerate_companion_token,
-            allow_companion_firewall,
-            list_knowledge_sources,
-            index_knowledge_path,
-            remove_knowledge_source,
-            search_knowledge_base,
-            reindex_all_knowledge,
-            check_app_update,
-            install_app_update,
-            list_local_models,
-            list_clipboard_history,
-            clear_clipboard_history,
-            set_clipboard_history_paused,
-            get_clipboard_history_paused,
-            list_mcp_servers,
-            save_mcp_server,
-            toggle_mcp_server,
-            delete_mcp_server,
-            refresh_mcp_servers,
-            start_screen_copilot,
-            stop_screen_copilot,
-            get_screen_copilot_status,
-        ])
+        .invoke_handler({
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                get_config,
+                save_config,
+                get_key_status,
+                save_api_key,
+                clear_api_key,
+                test_connection,
+                update_global_shortcut,
+                list_conversations,
+                get_conversation,
+                create_conversation,
+                set_conversation_project,
+                rename_conversation,
+                delete_conversation,
+                list_projects,
+                add_project,
+                delete_project,
+                pick_project_folder,
+                toggle_fullscreen,
+                get_fullscreen,
+                list_memories,
+                add_memory,
+                delete_memory,
+                send_message,
+                cancel_chat,
+                resolve_tool_approval,
+                get_context_snapshot,
+                list_active_timers,
+                cancel_timer,
+                list_elevenlabs_voices,
+                synthesize_speech,
+                transcribe_audio,
+                list_microphones,
+                start_native_mic_recording,
+                stop_native_mic_recording,
+                start_native_mic_test,
+                stop_native_mic_test,
+                set_native_wake_word,
+                set_native_wake_paused,
+                get_chatgpt_auth_status,
+                start_chatgpt_login,
+                logout_chatgpt,
+                list_chatgpt_models,
+                get_google_auth_status,
+                import_google_oauth_json,
+                start_google_login,
+                logout_google,
+                start_agent_task,
+                cancel_agent_task,
+                capture_screen,
+                fetch_browser_page,
+                open_native_browser_window,
+                browser_sync_bounds,
+                browser_set_visible,
+                browser_status,
+                browser_inspect_live,
+                browser_navigate,
+                browser_snapshot,
+                browser_back,
+                browser_forward,
+                browser_reload,
+                browser_click,
+                browser_type,
+                browser_scroll,
+                browser_press_key,
+                read_clipboard_content,
+                revert_file_change,
+                set_mascot_visible,
+                sync_mascot_state,
+                mascot_action,
+                get_git_repo_status,
+                git_commit_workspace,
+                append_assistant_note,
+                run_terminal_command,
+                cancel_terminal_command,
+                list_skills,
+                save_skill,
+                delete_skill,
+                list_routines,
+                create_routine,
+                toggle_routine,
+                delete_routine,
+                get_companion_info,
+                set_companion_enabled,
+                set_companion_lan_enabled,
+                set_companion_external_url,
+                regenerate_companion_token,
+                allow_companion_firewall,
+                list_knowledge_sources,
+                index_knowledge_path,
+                remove_knowledge_source,
+                search_knowledge_base,
+                reindex_all_knowledge,
+                check_app_update,
+                install_app_update,
+                list_local_models,
+                list_clipboard_history,
+                clear_clipboard_history,
+                set_clipboard_history_paused,
+                get_clipboard_history_paused,
+                list_mcp_servers,
+                save_mcp_server,
+                toggle_mcp_server,
+                delete_mcp_server,
+                refresh_mcp_servers,
+                start_screen_copilot,
+                stop_screen_copilot,
+                get_screen_copilot_status,
+            ];
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                let view = invoke.message.webview();
+                let label = view.label();
+                if label != "main"
+                    && !(label == "mascot" && invoke.message.command() == "mascot_action")
+                {
+                    invoke
+                        .resolver
+                        .reject("Janela sem permissão para este comando.");
+                    return true;
+                }
+                dispatch(invoke)
+            }
+        })
         .run(tauri::generate_context!())
         .expect("failed to run the JARVIS desktop application");
 }

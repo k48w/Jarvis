@@ -29,6 +29,8 @@ export interface AppConfig {
   kb_auto_sync_projects: boolean;
   permission_mode: PermissionMode;
   system_prompt: string;
+  response_style?: string;
+  use_memories?: boolean;
   tts_engine: TtsEngine;
   tts_reply_mode: TtsReplyMode;
   tts_rate: number;
@@ -106,6 +108,7 @@ export interface ProjectItem {
 }
 
 export interface MemoryItem {
+  project_id?: string | null;
   id: string;
   content: string;
   created_at: string;
@@ -306,6 +309,7 @@ export interface FileDiffEvent {
   fileName: string;
   tool: "write_file" | "edit_file";
   existedBefore: boolean;
+  truncated?: boolean;
   oldContent: string;
   newContent: string;
   timestamp: string;
@@ -369,8 +373,8 @@ export const defaultConfig: AppConfig = {
   chatgpt_model: "gpt-6.2-sol",
   local_base_url: "http://127.0.0.1:11434/v1",
   local_model: "qwen2.5:7b",
-  kb_auto_sync_projects: true,
-  permission_mode: "auto",
+  kb_auto_sync_projects: false,
+  permission_mode: "review",
   system_prompt:
     "Você é J.A.R.V.I.S., um assistente pessoal de desktop para Windows, inteligente, preciso e leal.",
   tts_engine: "elevenlabs",
@@ -612,8 +616,9 @@ export async function addProject(
   return item;
 }
 
-export async function deleteProject(id: string): Promise<void> {
-  if (isTauri) return invoke<void>("delete_project", { id });
+export async function deleteProject(id: string, purgeMemories = false): Promise<void> {
+  if (isTauri) return invoke<void>("delete_project", { id, purgeMemories });
+  if (purgeMemories) lsWrite(BROWSER_MEM_KEY, (await listMemories()).filter(m => m.project_id !== id));
   const list = lsReadArray<ProjectItem>(BROWSER_PROJ_KEY).filter((p) => p.id !== id);
   lsWrite(BROWSER_PROJ_KEY, list);
 }
@@ -660,10 +665,11 @@ export async function listMemories(): Promise<MemoryItem[]> {
   return lsReadArray<MemoryItem>(BROWSER_MEM_KEY);
 }
 
-export async function addMemory(content: string): Promise<MemoryItem> {
-  if (isTauri) return invoke<MemoryItem>("add_memory", { content });
+export async function addMemory(content: string, projectId: string|null=null): Promise<MemoryItem> {
+  if (isTauri) return invoke<MemoryItem>("add_memory", { content, projectId });
   const items = lsReadArray<MemoryItem>(BROWSER_MEM_KEY);
   const item: MemoryItem = {
+    project_id: projectId,
     id: crypto.randomUUID(),
     content: content.trim(),
     created_at: new Date().toISOString(),
@@ -683,6 +689,7 @@ export async function sendMessage(
   conversationId: string,
   text: string,
   image?: { base64: string; mimeType: string } | null,
+  occurrence?: string,
 ): Promise<Conversation> {
   if (isTauri) {
     return invoke<Conversation>("send_message", {
@@ -690,6 +697,7 @@ export async function sendMessage(
       text,
       imageBase64: image?.base64 ?? null,
       imageMime: image?.mimeType ?? null,
+      occurrence: occurrence ?? null,
     });
   }
   const convs = lsReadArray<Conversation>(BROWSER_CONVS_KEY);
@@ -715,16 +723,14 @@ export async function sendMessage(
   const { mode, reply } = browserFallbackReply(text);
   const lower = text.toLowerCase();
   const t1 = window.setTimeout(() => {
-    if (lower.includes("navegador") || lower.includes("whatsapp")) {
+    if (lower.includes("fechar navegador")) {
+      emitBrowserEvent("jarvis:browser-panel", { open: false });
+    } else if (lower.includes("navegador") || lower.includes("whatsapp")) {
       emitBrowserEvent("jarvis:browser-panel", {
         open: true,
-        url: lower.includes("whatsapp")
-          ? "https://web.whatsapp.com/"
-          : "https://pt.wikipedia.org/wiki/Intelig%C3%AAncia_artificial",
+        url: lower.includes("whatsapp") ? "https://web.whatsapp.com/" : "https://pt.wikipedia.org/wiki/Intelig%C3%AAncia_artificial",
         title: lower.includes("whatsapp") ? "WhatsApp Web" : "Navegador J.A.R.V.I.S.",
       });
-    } else if (lower.includes("fechar navegador")) {
-      emitBrowserEvent("jarvis:browser-panel", { open: false });
     } else if (lower.includes("agente")) {
       const aid = `agent:${crypto.randomUUID()}`;
       emitBrowserEvent("jarvis:agent-spawned", {
@@ -888,9 +894,9 @@ export async function logoutGoogle(): Promise<GoogleAuthStatus> {
   return emptyGoogleAuthStatus;
 }
 
-export async function startAgentTask(role: AgentRole, task: string): Promise<string> {
+export async function startAgentTask(role: AgentRole, task: string, conversationId?: string | null): Promise<string> {
   if (isTauri) {
-    return invoke<string>("start_agent_task", { role, task });
+    return invoke<string>("start_agent_task", { role, task, conversationId });
   }
   const agentId = `agent:${crypto.randomUUID()}`;
   const previewReply = `**Prévia Web (${role})**\n\n- Missão recebida: *${task.trim()}*\n- No app desktop **J.A.R.V.I.S.**, este agente executa em paralelo com acesso às ferramentas reais do Windows e busca na web.`;
@@ -1086,6 +1092,7 @@ export function onAgentSpawned(
 }
 
 export interface AgentCompletedSummaryEvent {
+  owner?: string | null;
   agentId: string;
   agentName: string;
   task: string;
@@ -1138,19 +1145,9 @@ export async function readClipboardContent(): Promise<ClipboardContent> {
   return { kind: "empty" };
 }
 
-export async function revertFileChange(
-  path: string,
-  existedBefore: boolean,
-  oldContent: string,
-): Promise<string> {
-  if (isTauri) {
-    return invoke<string>("revert_file_change", {
-      path,
-      existedBefore,
-      oldContent,
-    });
-  }
-  return `Alteração revertida em ${path}`;
+export async function revertFileChange(id: string): Promise<string> {
+  if (!isTauri) throw new Error("A prévia não altera arquivos.");
+  return invoke<string>("revert_file_change", { id });
 }
 
 export function onFileDiff(
@@ -1485,10 +1482,19 @@ export interface RoutineItem {
   prompt: string;
   enabled: boolean;
   lastRunAt?: string | null;
+  history?: { id: string; at: string; status: "done" | "failed" | "cancelled" | "interrupted" }[];
+  runStatus?: "queued"|"running"|"done"|"failed"|"cancelled"|"interrupted";
   createdAt: string;
 }
 
+export function onRoutinesUpdated(handler: () => void): Promise<UnlistenFn> {
+  return isTauri ? listen("jarvis:routines-updated", handler) : Promise.resolve(() => {});
+}
+export function onRoutineError(handler: (error: string) => void): Promise<UnlistenFn> {
+  return isTauri ? listen<string>("jarvis:routine-error", e=>handler(e.payload)) : Promise.resolve(()=>{});
+}
 export interface RoutineTriggerEvent {
+  occurrence?: string;
   id: string;
   name: string;
   prompt: string;
@@ -1519,6 +1525,15 @@ const SIM_SKILLS: SkillItem[] = [
     name: "Modo Foco (Pomodoro)",
     description: "Volume em 25% e timer de foco de 25 minutos.",
     prompt: "Ajuste volume para 25% e crie um timer de 25 minutos para foco.",
+    builtin: true,
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: "builtin-prazo",
+    slug: "prazo",
+    name: "Lembrete de prazo",
+    description: "Cria um lembrete nesta sessão para as próximas 24 horas.",
+    prompt: "Confirme assunto e horário antes de criar o lembrete no aplicativo.",
     builtin: true,
     createdAt: new Date().toISOString(),
   },
@@ -2048,7 +2063,7 @@ export async function deleteMcpServer(id: string): Promise<McpServerStatus[]> {
 }
 
 export async function refreshMcpServers(): Promise<McpServerStatus[]> {
-  if (isTauri) return invoke<McpServerStatus[]>("refresh_mcp_servers");
+  if (isTauri) return invoke<McpServerStatus[]>("refresh_mcp_servers", { approved: true });
   return simMcpServers;
 }
 

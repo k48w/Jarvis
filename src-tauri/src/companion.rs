@@ -94,8 +94,8 @@ pub fn normalize_external_url(raw: &str) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let parsed = Url::parse(trimmed).map_err(|e| format!("URL externa inválida: {e}"))?;
-    if !matches!(parsed.scheme(), "https" | "http") {
-        return Err("A URL do túnel deve começar com https:// ou http://".to_string());
+    if parsed.scheme() != "https" || parsed.password().is_some() || !parsed.username().is_empty() {
+        return Err("O túnel exige HTTPS sem credenciais na URL.".to_string());
     }
     let Some(host) = parsed.host_str() else {
         return Err("A URL do túnel precisa conter um domínio ou IP válido.".to_string());
@@ -913,6 +913,7 @@ pub(crate) async fn handle_client_core(
                     conv_id.clone(),
                     prompt_text,
                     None,
+                    None,
                 )
                 .await
                 {
@@ -1010,22 +1011,6 @@ pub(crate) async fn handle_client_core(
             }
             "cancel" => {
                 app_state.cancel_active_chat().await;
-                let cleared = app_state.cancel_all_pending_approvals().await;
-                for cid in cleared {
-                    if let Some(ref a) = app {
-                        let _ = a.emit(
-                            "jarvis:approval-resolved",
-                            json!({ "approvalId": cid, "approved": false }),
-                        );
-                    }
-                    let _ = companion.events_tx.send(
-                        json!({
-                            "event": "approval_resolved",
-                            "data": { "approvalId": cid, "approved": false }
-                        })
-                        .to_string(),
-                    );
-                }
                 Ok("Resposta interrompida.".to_string())
             }
             _ => Err("Ação desconhecida.".to_string()),

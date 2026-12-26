@@ -6,12 +6,14 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewBuilder,
     WebviewUrl,
 };
+#[cfg(windows)]
 use tokio::sync::oneshot;
 
 pub const BROWSER_LABEL: &str = "jarvis-browser";
@@ -506,9 +508,9 @@ const INSPECT_JS: &str = r#"(() => {
     const placeholder = (el.getAttribute('placeholder') || '').trim();
     const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
     const inner = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-    const label = (aria || inner || placeholder || el.getAttribute('name') || '').slice(0, 90);
-    const val = typeof el.value === 'string' ? el.value.slice(0, 80) : '';
-    const href = tag === 'a' ? (el.href || '').slice(0, 140) : '';
+    const label = (aria || (el.isContentEditable ? '' : inner) || placeholder || el.getAttribute('name') || '').slice(0, 90);
+    const val = ''; // Never export form values to the model.
+    const href = tag === 'a' && /^https?:$/.test(el.protocol) ? (el.origin + el.pathname).slice(0, 140) : '';
 
     if (!label && !placeholder && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
       continue;
@@ -1002,9 +1004,6 @@ pub fn format_inspect_for_llm(info: &BrowserInspectResult) -> String {
         }
         if !el.placeholder.is_empty() && el.placeholder != el.label {
             desc.push_str(&format!(" placeholder=\"{}\"", el.placeholder));
-        }
-        if !el.value.is_empty() {
-            desc.push_str(&format!(" valor=\"{}\"", el.value));
         }
         desc.push_str(&format!(" ({:.0},{:.0})\n", el.x, el.y));
         out.push_str(&desc);

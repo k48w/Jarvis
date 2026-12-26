@@ -1,13 +1,77 @@
 //! # Sistema de Arquivos, Diff com Undo e Git Nativo — `tools/files.rs`
 //!
 //! Operações seguras de leitura, escrita, edição cirúrgica, busca em arquivos,
-//! snapshot para reversão em 1 clique (`revert_file_change_blocking`), proteção
+//! snapshot para reversão em 1 clique (`changes::restore`), proteção
 //! de diretórios críticos do Windows e comandos Git (`status`, `diff`, `log`, `commit`).
 
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
-use uuid::Uuid;
+
+pub(crate) fn check_path(path: &std::path::Path) -> Result<(), String> {
+    use std::path::Component;
+    if path.to_string_lossy().starts_with(r"\\") || is_protected_write_path(path).is_some() {
+        return Err("Caminho de sistema ou rede bloqueado.".into());
+    }
+    for part in path.components() {
+        if let Component::Normal(raw) = part {
+            let name = raw.to_string_lossy().to_lowercase();
+            if name.contains(':')
+                || name.ends_with([' ', '.'])
+                || name.starts_with(".env")
+                || name.ends_with(".pem")
+                || name.ends_with(".key")
+                || name.ends_with(".pfx")
+                || name.contains("credentials")
+                || name.contains("secrets")
+                || name.starts_with("id_rsa")
+                || name.starts_with("id_ed25519")
+                || matches!(
+                    name.as_str(),
+                    ".git"
+                        | ".ssh"
+                        | ".aws"
+                        | ".azure"
+                        | ".gnupg"
+                        | ".npmrc"
+                        | ".netrc"
+                        | ".kube"
+                        | "studio.jarvis.cinematic"
+                        | "cookies"
+                        | "login data"
+                )
+            {
+                return Err("Caminho sensível bloqueado.".into());
+            }
+        } else if matches!(part, Component::ParentDir) {
+            return Err("Use um caminho sem ..".into());
+        }
+    }
+    for item in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        match std::fs::symlink_metadata(item) {
+            Ok(m) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if m.file_attributes() & 0x400 != 0 {
+                        return Err("Junção bloqueada.".into());
+                    }
+                }
+                if m.is_symlink() {
+                    return Err("Link simbólico bloqueado.".into());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
 pub(crate) fn resolve_user_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let p = expand(raw)?;
+    check_path(&p)?;
+    Ok(p)
+}
+fn expand(raw: &str) -> Result<std::path::PathBuf, String> {
     let trimmed = raw.trim().trim_matches('"');
     if trimmed.is_empty() {
         return Err("Caminho vazio.".to_string());
@@ -97,6 +161,9 @@ pub(crate) fn tool_list_files(raw_path: &str, max_entries: usize) -> Result<Stri
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for entry in read.flatten() {
+        if check_path(&entry.path()).is_err() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Ok(meta) = entry.metadata() {
             if meta.is_dir() {
@@ -182,92 +249,6 @@ pub(crate) fn tool_read_file(
     Ok(out)
 }
 
-pub(crate) fn tool_write_file(
-    raw_path: &str,
-    content: &str,
-    append: bool,
-) -> Result<String, String> {
-    let path = resolve_user_path(raw_path)?;
-    if let Some(reason) = is_protected_write_path(&path) {
-        return Err(format!(
-            "Escrita bloqueada por segurança ({reason}): {}",
-            path.display()
-        ));
-    }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Falha ao criar pasta '{}': {e}", parent.display()))?;
-        }
-    }
-    if append {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| format!("Falha ao abrir '{}': {e}", path.display()))?;
-        f.write_all(content.as_bytes())
-            .map_err(|e| format!("Falha ao gravar em '{}': {e}", path.display()))?;
-        Ok(format!(
-            "Conteúdo adicionado ao final de {} ({} bytes).",
-            path.display(),
-            content.len()
-        ))
-    } else {
-        std::fs::write(&path, content.as_bytes())
-            .map_err(|e| format!("Falha ao salvar '{}': {e}", path.display()))?;
-        Ok(format!(
-            "Arquivo salvo com sucesso: {} ({} bytes, {} linhas).",
-            path.display(),
-            content.len(),
-            content.lines().count()
-        ))
-    }
-}
-
-pub(crate) fn tool_edit_file(
-    raw_path: &str,
-    old_text: &str,
-    new_text: &str,
-    replace_all: bool,
-) -> Result<String, String> {
-    if old_text.is_empty() {
-        return Err("old_text não pode ser vazio.".to_string());
-    }
-    let path = resolve_user_path(raw_path)?;
-    if let Some(reason) = is_protected_write_path(&path) {
-        return Err(format!(
-            "Edição bloqueada por segurança ({reason}): {}",
-            path.display()
-        ));
-    }
-    let current = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Falha ao ler '{}' para edição: {e}", path.display()))?;
-
-    let matches = current.matches(old_text).count();
-    if matches == 0 {
-        return Err(format!(
-            "O trecho exato informado em old_text não foi encontrado em {}. Leia o arquivo com read_file antes de editar.",
-            path.display()
-        ));
-    }
-
-    let (updated, replaced_count) = if replace_all {
-        (current.replace(old_text, new_text), matches)
-    } else {
-        (current.replacen(old_text, new_text, 1), 1)
-    };
-
-    std::fs::write(&path, updated.as_bytes())
-        .map_err(|e| format!("Falha ao gravar edição em '{}': {e}", path.display()))?;
-
-    Ok(format!(
-        "Arquivo editado com sucesso: {} ({replaced_count} substituição(ões) aplicada(s)).",
-        path.display()
-    ))
-}
-
 pub(crate) fn tool_search_files(
     raw_path: &str,
     query: &str,
@@ -303,6 +284,9 @@ pub(crate) fn tool_search_files(
                 break;
             }
             let p = entry.path();
+            if check_path(&p).is_err() {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if p.is_dir() {
                 if matches!(
@@ -367,6 +351,7 @@ pub(crate) fn emit_file_diff(
     conversation_id: &str,
     path: &std::path::Path,
     tool: &str,
+    change_id: &str,
     existed_before: bool,
     old_content: &str,
     new_content: &str,
@@ -383,7 +368,8 @@ pub(crate) fn emit_file_diff(
     let _ = app.emit(
         "jarvis:file-diff",
         json!({
-            "id": Uuid::new_v4().to_string(),
+            "id": change_id,
+            "truncated": old_trimmed.len()!=old_content.len() || new_trimmed.len()!=new_content.len(),
             "conversationId": conversation_id,
             "path": path.to_string_lossy().to_string(),
             "fileName": file_name,
@@ -394,36 +380,6 @@ pub(crate) fn emit_file_diff(
             "timestamp": chrono::Utc::now().to_rfc3339(),
         }),
     );
-}
-
-pub fn revert_file_change_blocking(
-    raw_path: &str,
-    existed_before: bool,
-    old_content: &str,
-) -> Result<String, String> {
-    let path = resolve_user_path(raw_path)?;
-    if let Some(reason) = is_protected_write_path(&path) {
-        return Err(format!(
-            "Reversão bloqueada por segurança ({reason}): {}",
-            path.display()
-        ));
-    }
-    if existed_before {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-        std::fs::write(&path, old_content.as_bytes())
-            .map_err(|e| format!("Falha ao restaurar '{}': {e}", path.display()))?;
-        Ok(format!("Arquivo restaurado: {}", path.display()))
-    } else if path.exists() {
-        std::fs::remove_file(&path)
-            .map_err(|e| format!("Falha ao remover arquivo criado '{}': {e}", path.display()))?;
-        Ok(format!("Arquivo recém-criado removido: {}", path.display()))
-    } else {
-        Ok(format!("Arquivo já não existe: {}", path.display()))
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

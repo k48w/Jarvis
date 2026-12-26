@@ -101,14 +101,32 @@ pub async fn safe_fetch_url(
     user_agent: &str,
     timeout: Duration,
 ) -> Result<(url::Url, reqwest::Response), String> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("Falha ao preparar cliente HTTP seguro: {e}"))?;
-
     let mut current = validate_public_http_url(raw_url).await?;
     for _hop in 0..5 {
+        let host = current
+            .host_str()
+            .ok_or("Host ausente")?
+            .trim_matches(['[', ']']);
+        let port = current.port_or_known_default().ok_or("Porta inválida")?;
+        let addrs: Vec<_> = tokio::time::timeout(timeout, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| "DNS indisponível")?
+            .map_err(|e| e.to_string())?
+            .collect();
+        if addrs.is_empty()
+            || addrs.iter().any(|a| is_blocked_ip(a.ip()))
+            || current.password().is_some()
+            || !current.username().is_empty()
+        {
+            return Err("Destino não autorizado".into());
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve_to_addrs(host, &addrs)
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())?;
         let resp = client
             .get(current.as_str())
             .header("User-Agent", user_agent)

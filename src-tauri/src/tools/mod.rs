@@ -25,37 +25,35 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-mod files;
+pub(crate) mod changes;
+pub(crate) mod files;
 mod screen;
+#[cfg(all(test, windows))]
+use screen::encode_bgra_to_jpeg_base64;
 mod system;
 mod web;
 
 #[cfg(test)]
 use files::is_protected_write_path;
 use files::{
-    emit_file_diff, resolve_user_path, tool_edit_file, tool_list_files, tool_read_file,
-    tool_search_files, tool_write_file,
+    emit_file_diff, resolve_user_path, tool_list_files, tool_read_file, tool_search_files,
 };
 pub use files::{
-    git_commit_blocking, git_repo_status_blocking, revert_file_change_blocking, tool_git_diff,
-    tool_git_log, GitRepoStatus,
+    git_commit_blocking, git_repo_status_blocking, tool_git_diff, tool_git_log, GitRepoStatus,
 };
 pub(crate) use screen::{
     acquire_screen_capture_guard, capture_target_window_blocking, list_open_windows_info_blocking,
 };
 pub use screen::{capture_desktop_screen_blocking, read_clipboard_blocking, ClipboardContent};
 #[cfg(test)]
-use screen::{
-    dib_bytes_to_bgra, encode_bgra_to_jpeg_base64, match_target_window, parse_hotkey_vks,
-    OpenWindowInfo,
-};
+use screen::{dib_bytes_to_bgra, match_target_window, parse_hotkey_vks, OpenWindowInfo};
 use screen::{screen_click_blocking, screen_hotkey_blocking, screen_type_blocking};
 pub use system::is_dangerous_command;
 use system::{format_datetime, launch_application, read_system_status_blocking, run_powershell};
 pub(crate) use system::{run_set_timer, send_media_key, set_windows_volume_blocking};
+pub(crate) use web::{decode_html_entities, parse_duckduckgo_html, strip_html_tags};
 #[cfg(test)]
 use web::{is_blocked_ip, validate_http_url};
-pub(crate) use web::{decode_html_entities, parse_duckduckgo_html, strip_html_tags};
 use web::{run_fetch_webpage, run_web_search};
 pub use web::{safe_fetch_url, validate_public_http_url};
 
@@ -871,14 +869,50 @@ pub fn check_permission_policy(
         );
     }
 
+    let sensitive = matches!(
+        name,
+        "write_file"
+            | "edit_file"
+            | "list_files"
+            | "read_file"
+            | "search_files"
+            | "see_screen"
+            | "read_clipboard"
+            | "browser_inspect"
+            | "browser_navigate"
+            | "spawn_agent"
+            | "list_open_windows"
+            | "kb_search"
+            | "kb_index_path"
+            | "git_diff"
+            | "git_log"
+            | "git_status"
+            | "save_memory"
+            | "run_command"
+            | "run_terminal"
+            | "git_commit"
+            | "screen_type"
+            | "screen_click"
+            | "screen_hotkey"
+            | "kb_list"
+            | "kb_remove"
+            | "list_skills"
+            | "list_routines"
+            | "delete_routine"
+            | "create_routine"
+            | "create_skill"
+            | "open_application"
+    ) || name.starts_with("mcp__")
+        || name.starts_with("browser_");
     match mode {
+        PermissionMode::Auto | PermissionMode::Review if sensitive => PermissionDecision::NeedApproval,
         PermissionMode::Auto => PermissionDecision::Allow,
         PermissionMode::Review => match risk {
             ToolRisk::Read => PermissionDecision::Allow,
             ToolRisk::Action => PermissionDecision::NeedApproval,
         },
         PermissionMode::Safe => match name {
-            "get_datetime" | "web_search" | "fetch_webpage" | "save_memory" | "list_timers" | "check_agents" => {
+            "get_datetime" | "web_search" | "fetch_webpage" | "list_timers" | "check_agents" => {
                 PermissionDecision::Allow
             }
             _ => PermissionDecision::Deny(
@@ -889,6 +923,47 @@ pub fn check_permission_policy(
     }
 }
 
+pub fn contains_credential(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "-----begin ",
+        "bearer ",
+        "github_pat_",
+        "ghp_",
+        "xoxb-",
+        "xoxp-",
+        "?token=",
+        "&token=",
+        "api_key=",
+        "password=",
+        "authorization:",
+        "sk-proj-",
+    ]
+    .iter()
+    .any(|part| lower.contains(part))
+        || text
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ':'))
+            .any(|s| {
+                s.len() > 10
+                    && ["sk-", "gho_", "AIza", "AKIA", "eyJ"]
+                        .iter()
+                        .any(|p| s.starts_with(p))
+            })
+}
+fn protect_result(res: Result<String, String>) -> Result<String, String> {
+    match res {
+        Ok(s) if contains_credential(&s) => {
+            Err("Resultado bloqueado por possível credencial.".into())
+        }
+        Err(s) if contains_credential(&s) => Err("Erro com detalhes privados omitidos.".into()),
+        other => other,
+    }
+}
+#[test]
+fn secret_filter() {
+    assert!(protect_result(Ok("Authorization: Bearer ficticio".into())).is_err());
+    assert!(!contains_credential(r"C:\Work\Projeto1\relatorio.md"));
+}
 pub fn format_args_summary(name: &str, args: &Value) -> String {
     match name {
         "web_search" => args["query"].as_str().unwrap_or("").to_string(),
@@ -995,6 +1070,7 @@ async fn wait_for_user_approval_fields(
     title: &str,
     description: &str,
     args_summary: &str,
+    cancellation: &tokio::sync::watch::Receiver<bool>,
 ) -> bool {
     let approval_id = Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel::<bool>();
@@ -1007,20 +1083,30 @@ async fn wait_for_user_approval_fields(
         args_summary: args_summary.to_string(),
     };
     let req_val = serde_json::to_value(&req).unwrap_or_default();
-    let generation = state
-        .active_cancel
-        .lock()
-        .await
-        .as_ref()
-        .map(|(generation, _)| *generation)
-        .unwrap_or(0);
+    let generation = if conversation_id.starts_with("agent:") {
+        0
+    } else {
+        state
+            .active_cancel
+            .lock()
+            .await
+            .as_ref()
+            .map(|(generation, _)| *generation)
+            .unwrap_or(0)
+    };
     state
         .register_approval_for_generation(approval_id.clone(), req_val, tx, generation)
         .await;
     let _ = app.emit("jarvis:tool-approval-request", req);
 
-    match tokio::time::timeout(Duration::from_secs(120), rx).await {
-        Ok(Ok(val)) => val,
+    let mut stop = cancellation.clone();
+    let decision = tokio::select! {
+        biased;
+        _=stop.wait_for(|value|*value)=>None,
+        result=tokio::time::timeout(Duration::from_secs(120),rx)=>result.ok().and_then(Result::ok)
+    };
+    match decision {
+        Some(val) => val,
         _ => {
             if state.clear_approval(&approval_id).await {
                 let _ = app.emit(
@@ -1039,6 +1125,7 @@ async fn wait_for_user_approval(
     conversation_id: &str,
     spec: &ToolSpec,
     args_summary: &str,
+    cancellation: &tokio::sync::watch::Receiver<bool>,
 ) -> bool {
     wait_for_user_approval_fields(
         app,
@@ -1048,6 +1135,7 @@ async fn wait_for_user_approval(
         spec.title,
         spec.description,
         args_summary,
+        cancellation,
     )
     .await
 }
@@ -1059,7 +1147,81 @@ pub async fn execute_tool_with_policy(
     tool_id: &str,
     name: &str,
     args: &Value,
+    cancellation: &tokio::sync::watch::Receiver<bool>,
 ) -> ToolRunOutcome {
+    let denied = |reason: &str| ToolRunOutcome {
+        output: reason.into(),
+        summary: reason.into(),
+        status: "denied".into(),
+        triggered_alert: false,
+        attached_image: None,
+    };
+    if conversation_id.starts_with("agent:")
+        && (name.starts_with("browser_")
+            || name.starts_with("screen_")
+            || matches!(
+                name,
+                "spawn_agent" | "run_command" | "run_terminal" | "git_commit" | "create_routine"
+            ))
+    {
+        return denied("Ação indisponível para subagentes.");
+    }
+    let mut input = args.clone();
+    if name == "run_terminal" {
+        if !input.is_object() {
+            return denied("Argumentos inválidos.");
+        }
+        if let Some(path) = storage::get_conversation(&state.data_dir, conversation_id)
+            .ok()
+            .and_then(|c| c.project_path)
+        {
+            input["cwd"] = json!(path);
+        }
+    }
+    if matches!(
+        name,
+        "read_file"
+            | "write_file"
+            | "edit_file"
+            | "search_files"
+            | "list_files"
+            | "git_status"
+            | "git_commit"
+            | "git_log"
+            | "git_diff"
+            | "kb_index_path"
+    ) {
+        let raw = args["path"].as_str().unwrap_or(".");
+        let Ok(requested) = resolve_user_path(raw) else {
+            return denied("Caminho não autorizado.");
+        };
+        let root = crate::storage::get_conversation(&state.data_dir, conversation_id)
+            .ok()
+            .and_then(|c| c.project_path);
+        let resolved = if let Some(base) = root {
+            let root = std::path::PathBuf::from(base);
+            let target = root.join(requested);
+            if !root.is_absolute() || !target.starts_with(&root) {
+                return denied("Fora do projeto vinculado.");
+            }
+            target
+        } else if requested.is_absolute() {
+            requested
+        } else {
+            return denied("Vincule um projeto ou informe um caminho absoluto.");
+        };
+        if files::check_path(&resolved).is_err() || resolved.starts_with(&state.data_dir) {
+            return denied("Caminho privado ou inválido.");
+        }
+        if !input.is_object() {
+            return denied("Argumentos inválidos.");
+        }
+        input["path"] = json!(resolved);
+    }
+    let args = &input;
+    if contains_credential(&args.to_string()) {
+        return denied("Argumentos com possível credencial bloqueados.");
+    }
     // Roteamento dinâmico para ferramentas MCP externas (`mcp__<servidor>__<ferramenta>`)
     if name.starts_with("mcp__") {
         let (mode, web_enabled) = {
@@ -1067,7 +1229,11 @@ pub async fn execute_tool_with_policy(
             (cfg.permission_mode, cfg.web_search_enabled)
         };
         let title = format!("MCP: {}", name.trim_start_matches("mcp__"));
-        let args_summary: String = args.to_string().chars().take(72).collect();
+        let args_summary = format!(
+            "{} · {} campos",
+            name,
+            args.as_object().map_or(0, |v| v.len())
+        );
         match check_permission_policy(mode, ToolRisk::Action, name, web_enabled) {
             PermissionDecision::Allow => {}
             PermissionDecision::Deny(reason) => {
@@ -1112,6 +1278,7 @@ pub async fn execute_tool_with_policy(
                     &title,
                     "Executar ferramenta externa em servidor MCP configurado.",
                     &args_summary,
+                    cancellation,
                 )
                 .await;
                 if !approved {
@@ -1151,6 +1318,12 @@ pub async fn execute_tool_with_policy(
                 "summary": args_summary
             }),
         );
+        if *cancellation.borrow() {
+            return denied("Ação cancelada.");
+        }
+        if state.config.read().await.permission_mode != mode {
+            return denied("Permissão alterada.");
+        }
         let res = crate::mcp::call_discovered_tool(
             &state.http,
             &state.data_dir,
@@ -1159,7 +1332,7 @@ pub async fn execute_tool_with_policy(
             args,
         )
         .await;
-        let (status, output, summary) = match res {
+        let (status, output, summary) = match protect_result(res) {
             Ok(out) => {
                 let s: String = out
                     .lines()
@@ -1208,7 +1381,6 @@ pub async fn execute_tool_with_policy(
         (cfg.permission_mode, cfg.web_search_enabled)
     };
     let args_summary = format_args_summary(name, args);
-
     match check_permission_policy(mode, spec.risk, spec.name, web_enabled) {
         PermissionDecision::Allow => {}
         PermissionDecision::Deny(reason) => {
@@ -1244,8 +1416,15 @@ pub async fn execute_tool_with_policy(
                     "summary": args_summary
                 }),
             );
-            let approved =
-                wait_for_user_approval(app, state, conversation_id, &spec, &args_summary).await;
+            let approved = wait_for_user_approval(
+                app,
+                state,
+                conversation_id,
+                &spec,
+                &args_summary,
+                cancellation,
+            )
+            .await;
             if !approved {
                 let reason = "Ação recusada pelo usuário.".to_string();
                 let _ = app.emit(
@@ -1285,6 +1464,12 @@ pub async fn execute_tool_with_policy(
 
     let mut triggered_alert = false;
     let mut attached_image: Option<crate::llm::ImageAttachment> = None;
+    if *cancellation.borrow() {
+        return denied("Ação cancelada.");
+    }
+    if state.config.read().await.permission_mode != mode {
+        return denied("Permissões alteradas. Solicite novamente.");
+    }
     let res: Result<String, String> = match name {
         "get_datetime" => Ok(format_datetime()),
         "get_system_status" => tokio::task::spawn_blocking(read_system_status_blocking)
@@ -1300,8 +1485,14 @@ pub async fn execute_tool_with_policy(
         }
         "save_memory" => {
             let fact = args["fact"].as_str().unwrap_or("");
-            storage::add_memory(&state.data_dir, fact)
-                .map(|m| format!("Fato salvo na memória permanente: {}", m.content))
+            storage::remember(
+                &state.data_dir,
+                fact,
+                storage::get_conversation(&state.data_dir, conversation_id)
+                    .ok()
+                    .and_then(|c| c.project_id),
+            )
+            .map(|m| format!("Fato salvo na memória permanente: {}", m.content))
         }
         "list_timers" => {
             let list = state.list_active_timers().await;
@@ -1479,16 +1670,10 @@ pub async fn execute_tool_with_policy(
                 let role = args["role"].as_str().unwrap_or("research");
                 let agent_name = args["name"].as_str();
                 let task = args["task"].as_str().unwrap_or("");
-                match crate::llm::spawn_background_agent(app, state, role, agent_name, task).await {
+                match crate::llm::spawn_background_agent(app, state, role, agent_name, task, Some(conversation_id.to_owned())).await {
                     Ok(id) if id.starts_with("ALREADY_RUNNING:") => {
-                        let rest = id.trim_start_matches("ALREADY_RUNNING:");
-                        let mut parts = rest.splitn(3, ':');
-                        let existing_id = parts.next().unwrap_or("agent");
-                        let existing_name = parts.next().unwrap_or("Agente");
-                        let existing_task = parts.next().unwrap_or("");
-                        Ok(format!(
-                            "O subagente '{existing_name}' ({existing_id}) já está em andamento executando '{existing_task}'. Não foi criado outro agente duplicado; informe o usuário que ele ainda está trabalhando."
-                        ))
+                        let existing_id=id.trim_start_matches("ALREADY_RUNNING:");
+                        Ok(format!("Missão {existing_id} já está em andamento. Nenhuma duplicata criada."))
                     }
                     Ok(id) => Ok(format!(
                         "Subagente criado e iniciado em segundo plano (id: {id}). A aba Agentes apareceu automaticamente no topo para o usuário acompanhar em tempo real."
@@ -1498,9 +1683,16 @@ pub async fn execute_tool_with_policy(
             }
         }
         "check_agents" => {
-            let runs = state.agent_runs.lock().await;
+            let runs: Vec<_> = state
+                .agent_runs
+                .lock()
+                .await
+                .iter()
+                .filter(|r| r.owner.as_deref() == Some(conversation_id))
+                .cloned()
+                .collect();
             if runs.is_empty() {
-                Ok("Nenhum subagente foi iniciado nesta sessão.".to_string())
+                Ok("Nenhum subagente foi iniciado nesta conversa. Consulte o painel de agentes para outras missões.".to_string())
             } else {
                 let mut lines = Vec::new();
                 for r in runs.iter().rev().take(6) {
@@ -1655,73 +1847,58 @@ pub async fn execute_tool_with_policy(
                 .map_err(|e| format!("Falha ao ler arquivo: {e}"))
                 .and_then(|r| r)
         }
-        "write_file" => {
-            let raw_path = args["path"].as_str().unwrap_or("").to_string();
-            let content = args["content"].as_str().unwrap_or("").to_string();
-            let append = args["append"].as_bool().unwrap_or(false);
-            let outcome = tokio::task::spawn_blocking(move || {
-                let resolved = resolve_user_path(&raw_path)?;
-                let existed = resolved.exists();
-                let prev_text = if existed {
-                    std::fs::read_to_string(&resolved).unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                let msg = tool_write_file(&raw_path, &content, append)?;
-                let next_text = std::fs::read_to_string(&resolved).unwrap_or(content);
-                Ok::<_, String>((msg, resolved, existed, prev_text, next_text))
+        "write_file" | "edit_file" => {
+            let dir = state.data_dir.clone();
+            let input = args.clone();
+            let edit = name == "edit_file";
+            let result = tokio::task::spawn_blocking(move || {
+                let path = resolve_user_path(input["path"].as_str().unwrap_or(""))?;
+                changes::apply(&dir, path, |original| {
+                    if edit {
+                        let old = input["old_text"]
+                            .as_str()
+                            .filter(|x| !x.is_empty())
+                            .ok_or("Trecho vazio")?;
+                        let new = input["new_text"].as_str().ok_or("Novo trecho ausente")?;
+                        let text = original.ok_or("Arquivo ausente")?;
+                        if !text.contains(old) {
+                            return Err("Trecho não encontrado. Releia o arquivo.".into());
+                        }
+                        Ok(if input["replace_all"].as_bool() == Some(true) {
+                            text.replace(old, new)
+                        } else {
+                            text.replacen(old, new, 1)
+                        })
+                    } else {
+                        let text = input["content"].as_str().ok_or("Conteúdo ausente")?;
+                        Ok(if input["append"].as_bool() == Some(true) {
+                            format!("{}{text}", original.unwrap_or(""))
+                        } else {
+                            text.into()
+                        })
+                    }
+                })
             })
             .await
-            .map_err(|e| format!("Falha ao salvar arquivo: {e}"))
-            .and_then(|r| r);
-
-            match outcome {
-                Ok((msg, resolved, existed, prev_text, next_text)) => {
-                    emit_file_diff(
-                        app,
-                        conversation_id,
-                        &resolved,
-                        "write_file",
-                        existed,
-                        &prev_text,
-                        &next_text,
-                    );
-                    Ok(msg)
-                }
-                Err(e) => Err(e),
-            }
-        }
-        "edit_file" => {
-            let raw_path = args["path"].as_str().unwrap_or("").to_string();
-            let old_text = args["old_text"].as_str().unwrap_or("").to_string();
-            let new_text = args["new_text"].as_str().unwrap_or("").to_string();
-            let replace_all = args["replace_all"].as_bool().unwrap_or(false);
-            let outcome = tokio::task::spawn_blocking(move || {
-                let resolved = resolve_user_path(&raw_path)?;
-                let prev_text = std::fs::read_to_string(&resolved).unwrap_or_default();
-                let msg = tool_edit_file(&raw_path, &old_text, &new_text, replace_all)?;
-                let next_text = std::fs::read_to_string(&resolved).unwrap_or_default();
-                Ok::<_, String>((msg, resolved, prev_text, next_text))
+            .map_err(|e| e.to_string())
+            .and_then(|x| x);
+            result.map(|c| {
+                emit_file_diff(
+                    app,
+                    conversation_id,
+                    &c.path,
+                    name,
+                    &c.id,
+                    c.original.is_some(),
+                    c.original.as_deref().unwrap_or(""),
+                    &c.updated,
+                );
+                format!(
+                    "Arquivo salvo em {} ({} bytes).",
+                    c.path.display(),
+                    c.updated.len()
+                )
             })
-            .await
-            .map_err(|e| format!("Falha ao editar arquivo: {e}"))
-            .and_then(|r| r);
-
-            match outcome {
-                Ok((msg, resolved, prev_text, next_text)) => {
-                    emit_file_diff(
-                        app,
-                        conversation_id,
-                        &resolved,
-                        "edit_file",
-                        true,
-                        &prev_text,
-                        &next_text,
-                    );
-                    Ok(msg)
-                }
-                Err(e) => Err(e),
-            }
         }
         "search_files" => {
             let raw_path = args["path"].as_str().unwrap_or("").to_string();
@@ -1922,12 +2099,15 @@ pub async fn execute_tool_with_policy(
             let source_filter = args["source"].as_str().map(|s| s.to_string());
             let data_dir = state.data_dir.clone();
             let query_owned = query.to_string();
+            let root = storage::get_conversation(&state.data_dir, conversation_id)
+                .ok()
+                .and_then(|c| c.project_path);
             tokio::task::spawn_blocking(move || {
-                knowledge::search_knowledge(
+                knowledge::search_scoped(
                     &data_dir,
                     &query_owned,
                     limit,
-                    source_filter.as_deref(),
+                    source_filter.as_deref(),root.as_deref(),
                 )
             })
             .await
@@ -1992,7 +2172,7 @@ pub async fn execute_tool_with_policy(
         _ => Err(format!("Ferramenta não implementada: {name}")),
     };
 
-    let (status, output, summary) = match res {
+    let (status, output, summary) = match protect_result(res) {
         Ok(out) => {
             let short: String = out
                 .lines()
@@ -2035,6 +2215,65 @@ pub async fn execute_tool_with_policy(
 mod tests {
     use super::*;
 
+    #[test]
+    fn catalog_policy_and_paths() {
+        let all = tool_catalog();
+        assert_eq!(all.len(), 49);
+        for tool in all {
+            for mode in [
+                PermissionMode::Safe,
+                PermissionMode::Review,
+                PermissionMode::Auto,
+            ] {
+                assert!(find_spec(tool.name).is_some());
+                let decision = check_permission_policy(mode, tool.risk, tool.name, false);
+                if matches!(tool.name, "web_search" | "fetch_webpage") {
+                    assert!(matches!(decision, PermissionDecision::Deny(_)));
+                }
+                if matches!(mode, PermissionMode::Auto)
+                    && (tool.name.starts_with("browser_")
+                        || matches!(
+                            tool.name,
+                            "run_command" | "edit_file" | "write_file" | "read_file"
+                        ))
+                {
+                    assert_eq!(decision, PermissionDecision::NeedApproval);
+                }
+            }
+            if tool.risk == ToolRisk::Action {
+                assert_ne!(
+                    check_permission_policy(PermissionMode::Review, tool.risk, tool.name, true),
+                    PermissionDecision::Allow
+                );
+                assert_ne!(
+                    check_permission_policy(PermissionMode::Safe, tool.risk, tool.name, true),
+                    PermissionDecision::Allow
+                );
+            }
+        }
+        for name in [
+            "spawn_agent",
+            "read_file",
+            "read_clipboard",
+            "see_screen",
+            "mcp__tool",
+            "run_terminal",
+        ] {
+            assert_eq!(
+                check_permission_policy(PermissionMode::Review, ToolRisk::Read, name, true),
+                PermissionDecision::NeedApproval
+            );
+        }
+        for p in [
+            "project/.env",
+            "project/.ssh/a",
+            "project/../a",
+            "project/key.pem",
+            "project/.git/config",
+        ] {
+            assert!(resolve_user_path(p).is_err())
+        }
+    }
     #[test]
     fn permission_policy_respects_modes() {
         assert_eq!(
@@ -2133,11 +2372,17 @@ mod tests {
         let path_str = file.to_string_lossy().to_string();
         let dir_str = dir.to_string_lossy().to_string();
 
-        tool_write_file(&path_str, "linha 1\nolá mundo\nlinha 3\n", false).unwrap();
+        changes::apply(&dir, file.clone(), |_| {
+            Ok("linha 1\nolá mundo\nlinha 3\n".into())
+        })
+        .unwrap();
         let read = tool_read_file(&path_str, Some(1), Some(10)).unwrap();
         assert!(read.contains("2: olá mundo"));
 
-        tool_edit_file(&path_str, "olá mundo", "olá J.A.R.V.I.S.", false).unwrap();
+        changes::apply(&dir, file.clone(), |t| {
+            Ok(t.unwrap().replace("olá mundo", "olá J.A.R.V.I.S."))
+        })
+        .unwrap();
         let edited = tool_read_file(&path_str, None, None).unwrap();
         assert!(edited.contains("olá J.A.R.V.I.S."));
 
@@ -2276,15 +2521,13 @@ mod tests {
         // Bottom-left pixel should be the blue pixel from src_y = 0
         assert_eq!(&bgra[8..12], &[255, 10, 20, 255]);
 
-        // Verify revert_file_change_blocking for both edited & newly-created files
-        let dir = std::env::temp_dir().join(format!("jarvis-revert-test-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let f1 = dir.join("edited.txt");
-        let f1_str = f1.to_string_lossy().to_string();
-        tool_write_file(&f1_str, "novo", false).unwrap();
-        revert_file_change_blocking(&f1_str, true, "antigo").unwrap();
+        let a = changes::apply(&dir, f1.clone(), |_| Ok("antigo".into())).unwrap();
+        let b = changes::apply(&dir, f1.clone(), |_| Ok("novo".into())).unwrap();
+        changes::restore(&dir, &b.id).unwrap();
         assert_eq!(std::fs::read_to_string(&f1).unwrap(), "antigo");
-
-        revert_file_change_blocking(&f1_str, false, "").unwrap();
+        changes::restore(&dir, &a.id).unwrap();
         assert!(!f1.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -264,6 +264,7 @@ pub(crate) fn send_media_key(_action: &str) -> Result<String, String> {
     Err("Controle de mídia disponível apenas no Windows".to_string())
 }
 
+#[cfg(windows)]
 fn resolve_app_target(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -300,8 +301,14 @@ fn resolve_app_target(raw: &str) -> Result<String, String> {
     Ok(mapped.to_string())
 }
 
+#[cfg(not(windows))]
+pub(crate) fn launch_application(_: &str) -> Result<String, String> {
+    Err("Abrir aplicativos requer Windows.".into())
+}
+#[cfg(windows)]
 pub(crate) fn launch_application(app: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
+    #[cfg(windows)]
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
     let target = resolve_app_target(app)?;
@@ -320,6 +327,7 @@ pub(crate) fn launch_application(app: &str) -> Result<String, String> {
 }
 
 pub(crate) async fn run_powershell(command: &str) -> Result<String, String> {
+    #[cfg(windows)]
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
     if let Some(reason) = is_dangerous_command(command) {
@@ -333,11 +341,21 @@ pub(crate) async fn run_powershell(command: &str) -> Result<String, String> {
     );
 
     let mut child = tokio::process::Command::new("powershell");
+    crate::process_guard::prepare(&mut child);
+    #[cfg(windows)]
     child
         .args(["-NoProfile", "-NonInteractive", "-Command", &wrapped])
         .creation_flags(CREATE_NO_WINDOW);
 
-    let output = tokio::time::timeout(Duration::from_secs(15), child.output())
+    #[cfg(not(windows))]
+    child.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
+    let proc = child
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let _job = crate::process_guard::attach(&proc)?;
+    let output = tokio::time::timeout(Duration::from_secs(15), proc.wait_with_output())
         .await
         .map_err(|_| "Comando PowerShell excedeu o tempo limite de 15 segundos.".to_string())?
         .map_err(|e| format!("Falha ao executar PowerShell: {e}"))?;
@@ -357,7 +375,12 @@ pub(crate) async fn run_powershell(command: &str) -> Result<String, String> {
     if combined.is_empty() {
         combined = format!("Comando concluído (código {:?}).", output.status.code());
     }
-    Ok(combined.chars().take(4000).collect())
+    let result = combined.chars().take(4000).collect();
+    if output.status.success() {
+        Ok(result)
+    } else {
+        Err(result)
+    }
 }
 
 pub(crate) async fn run_set_timer(

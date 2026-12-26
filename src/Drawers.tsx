@@ -1792,6 +1792,17 @@ export function SettingsDrawer({
               )}
             </div>
 
+            <label>Estilo de resposta
+              <select value={config.response_style ?? "equilibrado"} onChange={e => void onUpdateConfig({response_style:e.target.value})}>
+                <option value="equilibrado">Equilibrado</option>
+                <option value="direto">Direto</option>
+                <option value="detalhado">Detalhado</option>
+              </select>
+            </label>
+            <label className="check-row">
+              <input type="checkbox" checked={config.use_memories ?? true} onChange={e=>void onUpdateConfig({use_memories:e.target.checked})}/>
+              Usar memórias salvas no contexto da conversa
+            </label>
             <label>
               Instrução de personalidade (System Prompt)
               <textarea
@@ -2127,9 +2138,9 @@ export function SettingsDrawer({
 
             <p className="hint-box">
               {config.permission_mode === "auto"
-                ? "Executa automaticamente consultas, busca na web, apps, volume, mídia, timers e comandos PowerShell."
+                ? "Executa ações comuns automaticamente. Comandos, conectores e leituras privadas ainda exigem aprovação."
                 : config.permission_mode === "review"
-                  ? "Executa consultas e busca na web automaticamente, mas pede sua aprovação antes de abrir apps, alterar volume ou rodar comandos."
+                  ? "Pede aprovação para ações locais e acesso a dados privados. Consultas públicas permitidas seguem automáticas."
                   : "Bloqueia ações locais e leitura de hardware; mantém conversa, memória e busca na web."}
             </p>
 
@@ -2696,7 +2707,7 @@ export function SettingsDrawer({
         {tab === "mcp" && (
           <div className="companion-tab">
             <p className="hint-box">
-              Conecte servidores <strong>Model Context Protocol (MCP)</strong> externos (GitHub, Notion, Postgres, Spotify ou ferramentas locais). As ferramentas descobertas são disponibilizadas automaticamente para ChatGPT, Gemini e IA Local sob a política de permissões.
+              Conecte servidores <strong>Model Context Protocol (MCP)</strong> externos (GitHub, Notion, Postgres, Spotify ou ferramentas locais). As ferramentas descobertas são disponibilizadas após sincronização manual para ChatGPT, Gemini e IA Local sob a política de permissões.
             </p>
 
             <div className="field-block">
@@ -2710,6 +2721,8 @@ export function SettingsDrawer({
                     setMcpBusy(true);
                     setMcpMsg(null);
                     try {
+                      const active = mcpServers.filter(s => s.server.enabled).map(({server:s}) => s.name + " · " + (s.command ? [s.command,...s.args].join(" ") : s.url));
+                      if (active.length && !window.confirm("Iniciar estes servidores e descobrir ferramentas?\n"+active.join("\n"))) return;
                       const list = await refreshMcpServers();
                       setMcpServers(list);
                       setMcpMsg("Ferramentas MCP sincronizadas.");
@@ -2784,14 +2797,14 @@ export function SettingsDrawer({
                       url: mcpTransport === "http" ? mcpUrl.trim() : null,
                       command: mcpTransport === "stdio" ? mcpCommand.trim() : null,
                       args: mcpTransport === "stdio" ? parsedArgs : [],
-                      enabled: true,
+                      enabled: false,
                     });
                     setMcpServers(next);
                     setMcpName("");
                     setMcpUrl("");
                     setMcpCommand("");
                     setMcpArgs("");
-                    setMcpMsg("Servidor MCP salvo e ferramentas consultadas.");
+                    setMcpMsg("Servidor salvo e inativo. Ative e sincronize para iniciar.");
                   } catch (err) {
                     setMcpMsg(String(err));
                   } finally {

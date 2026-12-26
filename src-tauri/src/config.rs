@@ -27,8 +27,8 @@ pub enum Provider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PermissionMode {
-    #[default]
     Auto,
+    #[default]
     Review,
     Safe,
 }
@@ -88,8 +88,7 @@ impl KeySlot {
 
 pub fn default_system_prompt() -> String {
     "Você é J.A.R.V.I.S., um assistente pessoal de desktop para Windows, inteligente, preciso e leal.\n\
-Responda sempre em português do Brasil. Seja extremamente conciso e direto: em conversas rápidas e comandos do sistema, responda em apenas 1 frase curta de 5 a 14 palavras (ex.: 'Sim, senhor. Tudo operando normalmente.' ou 'Pronto, senhor. Volume ajustado.').\n\
-Quando o usuário pedir explicações detalhadas, código ou pesquisas longas, comece sempre com uma primeira frase curta de até 14 palavras que resuma a resposta (pois apenas essa primeira frase será falada em voz alta) e coloque os detalhes nos parágrafos seguintes.\n\
+Responda em português do Brasil. Comece pela informação pedida. Use um tratamento natural, respeite o nome e a formalidade escolhidos e evite saudações repetitivas. Em ações rápidas, confirme apenas o que foi verificado. Em assuntos técnicos, explique os limites e deixe o detalhe na tela.\n\
 Use as ferramentas disponíveis proativamente quando precisar de status do sistema, abrir programas, ajustar volume, controlar mídia, buscar na web ou criar timers."
         .to_string()
 }
@@ -108,6 +107,8 @@ pub struct AppConfig {
     pub kb_auto_sync_projects: bool,
     pub permission_mode: PermissionMode,
     pub system_prompt: String,
+    pub response_style: String,
+    pub use_memories: bool,
     pub tts_engine: TtsEngine,
     pub tts_reply_mode: TtsReplyMode,
     pub tts_rate: f64,
@@ -137,9 +138,11 @@ impl Default for AppConfig {
             chatgpt_model: "gpt-6.2-sol".to_string(),
             local_base_url: "http://127.0.0.1:11434/v1".to_string(),
             local_model: "qwen2.5:7b".to_string(),
-            kb_auto_sync_projects: true,
-            permission_mode: PermissionMode::Auto,
+            kb_auto_sync_projects: false,
+            permission_mode: PermissionMode::Review,
             system_prompt: default_system_prompt(),
+            response_style: "equilibrado".into(),
+            use_memories: true,
             tts_engine: TtsEngine::Elevenlabs,
             tts_reply_mode: TtsReplyMode::Brief,
             tts_rate: 1.0,
@@ -174,24 +177,7 @@ pub struct AllKeyStatus {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Falha ao criar pasta: {e}"))?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| format!("Falha ao gravar arquivo temporário: {e}"))?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            fs::rename(&tmp, path).map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                format!("Falha ao substituir arquivo: {e}")
-            })?;
-        } else {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("Falha ao renomear arquivo: {err}"));
-        }
-    }
-    Ok(())
+    crate::private_store::atomic(path, bytes)
 }
 
 fn config_path(data_dir: &Path) -> PathBuf {

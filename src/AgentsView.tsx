@@ -419,7 +419,7 @@ export function AgentsView({
               {activeAgent.traces.length > 0 && (
                 <div className="ag-traces" aria-label="Etapas executadas">
                   {activeAgent.traces.map((t) => (
-                    <span key={t.id} className={`ag-trace-chip ${t.status}`}>
+                    <span key={t.id} title={t.summary} className={`ag-trace-chip ${t.status}`}>
                       <i />
                       {t.title}
                     </span>

@@ -12,7 +12,7 @@ import {
   type MeshBasicMaterial,
   type ShaderMaterialParameters,
 } from 'three';
-import { Canvas, useFrame } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { atmosphere, filamentFragment, filamentVertex, shellVertex, surface, vertex } from './render/plasma';
 import { fieldFragment, fieldVertex, fieldVertices, filamentRibbons } from './render/field';
 
@@ -352,7 +352,25 @@ function CoreScene({
   );
 }
 
+function IdleFrames({idle,reduced}:{idle:boolean;reduced:boolean}) {
+  const invalidate=useThree(s=>s.invalidate);
+  useEffect(()=>{
+    if (!idle) return;
+    const tick=()=>{if (!document.hidden) invalidate()};
+    const timer=window.setInterval(tick,reduced ? 125 : 34);
+    document.addEventListener("visibilitychange",tick);
+    return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",tick)};
+  },[idle,reduced,invalidate]);
+  return null;
+}
+
 function WebGLStage(props: StageProps) {
+  const [hidden,setHidden]=useState(document.hidden);
+  useEffect(()=>{
+    const change=()=>setHidden(document.hidden);
+    document.addEventListener("visibilitychange",change);
+    return ()=>document.removeEventListener("visibilitychange",change);
+  },[]);
   const responseStart = useRef<number | null>(null);
   const pointerRef = useRef({ x: 0, y: 0 });
 
@@ -381,10 +399,12 @@ function WebGLStage(props: StageProps) {
 
   return (
     <Canvas
+      frameloop={hidden ? "never" : props.state==="idle" ? "demand" : "always"}
       camera={{ fov: 30, near: 0.1, far: 100, position: [0, 0, 7] }}
       dpr={[1, settings[props.quality].dpr]}
       gl={{ alpha: false, antialias: true }}
     >
+      <IdleFrames idle={!hidden && props.state==="idle"} reduced={props.reduced} />
       <CoreScene {...props} responseStart={responseStart} pointerRef={pointerRef} />
     </Canvas>
   );
