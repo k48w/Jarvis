@@ -684,7 +684,10 @@ async fn resolve_tool_approval(
     approval_id: String,
     approved: bool,
 ) -> Result<(), String> {
-    if state.resolve_approval(&approval_id, approved).await {
+    if !state.resolve_approval(&approval_id, approved).await {
+        let _ = app.emit("jarvis:approval-resolved", json!({ "approvalId": approval_id, "approved": false }));
+        return Err("Esta solicitação não está mais ativa.".into());
+    } else {
         let _ = app.emit(
             "jarvis:approval-resolved",
             json!({ "approvalId": approval_id, "approved": approved }),

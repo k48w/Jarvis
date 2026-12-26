@@ -398,3 +398,14 @@
   gap:8px; padding:8px 0; border-block:1px solid #325068; color:#c1d7e5; font-size:13px;
 }
 .mission-recovery button:focus-visible { outline:2px solid #78e5ff; outline-offset:2px }
+
+dialog.approval-card:not([open]) { display:none }
+dialog.approval-card[open] {
+  margin:auto; width:min(490px,90vw); max-height:80vh; overflow:auto;
+  padding:20px; gap:14px; border:1px solid #52778e; border-radius:14px;
+  background:#0b1926; color:#eef9ff; overflow-wrap:anywhere; text-align:left;
+}
+dialog.approval-card::backdrop { background:#020914b8 }
+dialog.approval-card :is(p,code) { font-size:14px; line-height:1.45; white-space:pre-wrap }
+dialog.approval-card [role=alert] { color:#ffc8ba }
+dialog.approval-card button:focus-visible { outline:2px solid #78e5ff; outline-offset:2px }

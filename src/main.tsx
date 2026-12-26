@@ -338,6 +338,18 @@ function App() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [approvalQueue,setApprovalQueue]=useState<ToolApprovalRequest[]>([]);
   const pendingApproval=approvalQueue[0] ?? null;
+  const approvalDialog = useRef<HTMLDialogElement>(null);
+  const [resolving, setResolving] = useState(false);
+  const [approvalError, setApprovalError] = useState("");
+  useEffect(() => {
+    const dialog = approvalDialog.current;
+    setApprovalError("");
+    if (!dialog || !pendingApproval) return;
+    dialog.showModal();
+    dialog.focus();
+    dialog.scrollTop = 0;
+    return () => dialog.close();
+  }, [pendingApproval]);
   function forgetApproval(id:string){
     setApprovalQueue(q=>q.filter(item=>item.approvalId!==id));
   }
@@ -1260,13 +1272,23 @@ function App() {
 
   async function handleApproval(approved: boolean, switchToAuto = false) {
     const req = pendingApproval;
-    if (!req) return;
-    if (switchToAuto && !window.confirm("Alterar o modo de permissão para Automático também nas próximas ações?")) return;
-    forgetApproval(req.approvalId);
-    if (switchToAuto) {
-      await updateAppConfig({ permission_mode: "auto" });
+    if (!req || resolving) return;
+    if (switchToAuto && !window.confirm("Aprovar agora e usar o modo Automático nas próximas ações?")) return;
+    setResolving(true);
+    setApprovalError("");
+    try {
+      await resolveToolApproval(req.approvalId, approved);
+      forgetApproval(req.approvalId);
+    } catch (error) {
+      setApprovalError("Sem confirmação. " + String(error));
+      return;
+    } finally {
+      setResolving(false);
     }
-    await resolveToolApproval(req.approvalId, approved);
+    if (switchToAuto) {
+      try { await updateAppConfig({ permission_mode: "auto" }); }
+      catch (error) { setErrorBanner("Ação aprovada. Falha ao alterar o modo: " + String(error)); }
+    }
   }
 
   async function handleTestVoice() {
@@ -2033,7 +2055,7 @@ function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (contextOpenRef.current || e.isComposing || e.defaultPrevented) return;
+      if (approvalDialog.current?.open || contextOpenRef.current || e.isComposing || e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (!e.repeat) setPaletteOpen((prev) => !prev);
@@ -2047,7 +2069,7 @@ function App() {
     };
     // Capture before the composer, BrowserView and palette interpret Enter.
     const fullscreen = (e: KeyboardEvent) => {
-      if (contextOpenRef.current || e.isComposing || e.defaultPrevented) return;
+      if (approvalDialog.current?.open || contextOpenRef.current || e.isComposing || e.defaultPrevented) return;
       if (e.key !== "F11" && !(e.altKey && e.key === "Enter")) return;
       e.preventDefault();
       e.stopPropagation();
@@ -2352,6 +2374,45 @@ function App() {
           )}
         </div>}
       />
+            {pendingApproval && (
+              <dialog ref={approvalDialog} tabIndex={-1} onCancel={e => { e.preventDefault(); void handleApproval(false); }} className="approval-card" role="alertdialog" aria-label="Aprovação de ação">
+                <div className="approval-head">
+                  <ShieldAlert />
+                  <strong>{pendingApproval.title}{approvalQueue.length>1 ? " · 1 de "+approvalQueue.length : ""}</strong>
+                </div>
+                {pendingApproval.argsSummary && (
+                  <code>{pendingApproval.argsSummary}</code>
+                )}
+                <p>{pendingApproval.description}</p>
+                {approvalError && <p role="alert">{approvalError}</p>}
+                <div className="approval-actions">
+                  <button
+                    type="button"
+                    className="mini-btn accent"
+                    disabled={resolving}
+                    onClick={() => void handleApproval(true)}
+                  >
+                    Aprovar
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={resolving}
+                    onClick={() => void handleApproval(false)}
+                  >
+                    Recusar
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={resolving}
+                    onClick={() => void handleApproval(true, true)}
+                  >
+                    Aprovar e ativar Automático
+                  </button>
+                </div>
+              </dialog>
+            )}
       <div className="workspace">
         {immersive ? (
           <section className="observatory" aria-label="Núcleo de plasma">
@@ -2497,7 +2558,7 @@ function App() {
           <BrowserView
             initialUrl={browserUrl}
             initialTitle={browserTitle}
-            obscured={drawer !== "none" || immersive || contextOpen || chromeOverlayOpen || paletteOpen}
+            obscured={!!pendingApproval || drawer !== "none" || immersive || contextOpen || chromeOverlayOpen || paletteOpen}
             mode={mode}
             statusText={statusLabel[mode]}
             messages={messages}
@@ -2594,41 +2655,7 @@ function App() {
                 }}><ArrowDown size={15} /> Ir ao fim</button>}
               </div>
             )}
-            {pendingApproval && (
-              <div className="approval-card" role="alertdialog" aria-label="Aprovação de ação">
-                <div className="approval-head">
-                  <ShieldAlert />
-                  <strong>{pendingApproval.title}{approvalQueue.length>1 ? " · 1 de "+approvalQueue.length : ""}</strong>
-                </div>
-                {pendingApproval.argsSummary && (
-                  <code>{pendingApproval.argsSummary}</code>
-                )}
-                <p>{pendingApproval.description}</p>
-                <div className="approval-actions">
-                  <button
-                    type="button"
-                    className="mini-btn accent"
-                    onClick={() => void handleApproval(true)}
-                  >
-                    Aprovar
-                  </button>
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => void handleApproval(false)}
-                  >
-                    Recusar
-                  </button>
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => void handleApproval(true, true)}
-                  >
-                    Ativar Permissão Total
-                  </button>
-                </div>
-              </div>
-            )}
+
 
             {errorBanner && (
               <div className="notice-pill error" role="alert">
