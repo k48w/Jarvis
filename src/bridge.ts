@@ -740,7 +740,8 @@ export async function sendMessage(
         name: "Pesquisador Web",
         task: text.trim(),
       });
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        agentTimers.delete(aid);
         const agentReply = `**Missão concluída**\n\n- Pesquisa executada em segundo plano para: *${text.trim()}*`;
         emitBrowserEvent("jarvis:chat-event", {
           type: "delta",
@@ -760,6 +761,7 @@ export async function sendMessage(
           },
         });
       }, 450);
+      agentTimers.set(aid, timer);
     }
 
     if (mode === "alert") {

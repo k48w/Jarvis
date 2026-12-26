@@ -392,3 +392,9 @@
 .jarvis-cockpit[data-reduced] *, .jarvis-cockpit[data-reduced] *::before,.jarvis-cockpit[data-reduced] *::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
 /* The enclosing prompt already exposes a clear keyboard focus ring; avoid doubling it around the textarea. */
 .jarvis-cockpit .conversation-bottom .composer textarea:focus-visible { outline:0; }
+
+.mission-recovery {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:8px; padding:8px 0; border-block:1px solid #325068; color:#c1d7e5; font-size:13px;
+}
+.mission-recovery button:focus-visible { outline:2px solid #78e5ff; outline-offset:2px }

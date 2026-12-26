@@ -4,7 +4,7 @@
  * Exibe o painel *Mission Control* (master-detail) para lançar, acompanhar
  * e cancelar subagentes em background (Pesquisador, Programador, Automação).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -145,6 +145,7 @@ export function AgentsView({
   onSendToCore: (agent: AgentRun) => void;
 }) {
   const [selectedRole, setSelectedRole] = useState<AgentRole>("research");
+  const editor = useRef<HTMLTextAreaElement>(null);
   const [taskInput, setTaskInput] = useState("");
   const [launching, setLaunching] = useState(false);
   const [selectedId, setSelectedId] = useState<string>(agents[0]?.id ?? "");
@@ -178,7 +179,7 @@ export function AgentsView({
     setLaunching(true);
     try {
       await onLaunch(selectedRole, activePreset.name, clean);
-      setTaskInput("");
+      setTaskInput(current => current.trim() === clean ? "" : current);
     } catch {
       // The parent workspace displays the error; retain the editable mission.
     } finally {
@@ -254,7 +255,7 @@ export function AgentsView({
 
         <form className="ag-form" onSubmit={(e) => void handleSubmit(e)}>
           <label htmlFor="agent-task">{activePreset.name}</label>
-          <textarea id="agent-task" value={taskInput} rows={3} aria-label="Missão do agente"
+          <textarea ref={editor} id="agent-task" value={taskInput} rows={3} aria-label="Missão do agente"
             placeholder="Descreva o objetivo e o resultado esperado…"
             onChange={(e) => setTaskInput(e.target.value)} />
           <div className="ag-form-actions">
@@ -378,14 +379,14 @@ export function AgentsView({
                     <>
                       {activeAgent.output && (
                         <>
-                          <button
+                          {activeAgent.status === "done" && <button
                             type="button"
                             className="ag-btn ghost"
                             onClick={() => onSendToCore(activeAgent)}
                             title="Enviar relatório para a conversa principal"
                           >
                             <Send size={12} /> Enviar ao Núcleo
-                          </button>
+                          </button>}
                           <button
                             type="button"
                             className="ag-btn ghost"
@@ -416,6 +417,17 @@ export function AgentsView({
 
               {activeAgent.status === "running" && activeAgent.stopError &&
                 <p role="alert" className="ag-launch-error">{activeAgent.stopError}</p>}
+              {(activeAgent.status === "error" || activeAgent.status === "cancelled") && (
+                <div className="mission-recovery">
+                  <span>{taskInput ? "Esvazie o campo para recuperar a missão." : "Confira as etapas já executadas antes de repetir."}</span>
+                  <button className="ag-btn ghost" type="button" disabled={launching || !!taskInput}
+                    onClick={() => {
+                      setSelectedRole(activeAgent.role);
+                      setTaskInput(activeAgent.task);
+                      editor.current?.focus();
+                    }}>Editar missão</button>
+                </div>
+              )}
               <div className="ag-mission-box">
                 <span className="ag-mission-label">MISSÃO</span>
                 <p>{activeAgent.task}</p>
