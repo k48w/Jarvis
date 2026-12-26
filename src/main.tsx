@@ -374,6 +374,8 @@ function App() {
   useEffect(() => {
     if (unsent && (unsent.owner !== activeConvId || errorBanner !== unsent.reason)) setUnsent(null);
   }, [activeConvId, errorBanner, unsent]);
+  const stoppedByUser = interrupted === "cancelled" && !!unsent &&
+    unsent.owner === activeConvId && unsent.reason === errorBanner;
   const [noticeDismissed, setNoticeDismissed] = useState(false);
 
   const [quality, setQuality] = useState<Quality>(() => {
@@ -826,10 +828,13 @@ function App() {
     closedTurnRef.current = activeConvIdRef.current;
     setInterrupted("cancelled");
     offerRetry(activeConvIdRef.current, "Pedido interrompido. Revise as ações antes de repetir.");
-    try { await cancelChat(); }
-    catch { setErrorBanner("Interrupção sem confirmação. Confira a atividade antes de repetir."); }
+    const stopping = turnRef.current;
     setLiveTools([]);
     activate("idle");
+    try { await cancelChat(); }
+    catch {
+      if (turnRef.current === stopping) setErrorBanner("Interrupção sem confirmação. Confira a atividade antes de repetir.");
+    }
   }
 
   function dismissContext(resumeHandsFree = false) {
@@ -2264,7 +2269,7 @@ function App() {
       id={workspaceView === "core" && !immersive ? "nucleus" : undefined}
       data-reading={hasThread || contextOpen || undefined}
       data-speaking={isSpeaking || undefined}
-      data-signal={errorBanner ? "error" : preparingMic ? "preparing" : isSpeaking ? "speaking" : mode}
+      data-signal={errorBanner && !stoppedByUser ? "error" : preparingMic ? "preparing" : isSpeaking ? "speaking" : mode}
       data-projection={contextPayload?.status === "ready" && contextPayload.items.length
         ? contextPayload.kind : undefined}
       data-context-open={contextOpen || undefined}
@@ -2513,7 +2518,7 @@ function App() {
           <AgentsView
             agents={agents}
             preview={!isTauri}
-            error={errorBanner}
+            error={stoppedByUser ? null : errorBanner}
             onLaunch={handleLaunchAgent}
             onCancel={handleCancelAgent}
             onRemove={handleRemoveAgent}
@@ -2702,7 +2707,7 @@ function App() {
 
 
             {errorBanner && (
-              <div className="notice-pill error" role="alert">
+              <div className={stoppedByUser ? "notice-pill stopped" : "notice-pill error"} role={stoppedByUser ? "status" : "alert"}>
                 <span>{errorBanner}</span>
                 {unsent && unsent.owner === activeConvId && unsent.reason === errorBanner && (
                   <button type="button" className="recover-draft"

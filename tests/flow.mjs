@@ -92,6 +92,9 @@ try {
   await p.getByText("Negada",{exact:true}).waitFor();
   await btn("Interromper").click();
   await p.locator(".turn-activity").waitFor({state:"detached"});
+  await p.locator('#nucleus[data-signal="idle"] .notice-pill.stopped[role="status"]').waitFor();
+  await btn("Editar pedido").click();
+  assert.equal(await input.inputValue(),"Verifique o arquivo");
   await send("Compare as distâncias e mostre o comando completo.");
   const line='const roteiro = planejarTravessia({ origem: "Mirante", destino: "Vale", distancia: 20, paradas: ["Rio", "Abrigo"] });';
   const answer=["## Travessia em dois dias","| Trecho | km | Tempo |","| --- | ---: | ---: |","| Mirante → Rio | 12 | 4 h 30 |","| Rio → Vale | 8 | 3 h |","","### Gerar roteiro","```ts",line,"```"].join("\n");
