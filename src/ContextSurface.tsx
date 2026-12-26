@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import {
   ArrowUpRight, Bell, CircleAlert, Newspaper, Radio, X,
 } from "lucide-react";
@@ -82,6 +82,7 @@ function NewsBrief({ items }: { items: ContextItem[] }) {
           {lead.summary ? <p>{lead.summary}</p> : null}
           <div className="context-news-lead-foot">
             <ItemMeta item={lead} />
+            {!lead.timestamp && <small className="context-undated">Data não confirmada</small>}
             <SourceLink item={lead} />
           </div>
         </div>
@@ -116,7 +117,7 @@ function Countdown({ end }: { end: string }) {
     const tick = window.setTimeout(() => setNow(Date.now()), 1000);
     return () => window.clearTimeout(tick);
   }, [now, end, remaining]);
-  return <p role="timer" aria-live="off">{remaining
+  return <p role="timer" aria-live="off" aria-label="Tempo restante" data-running={remaining > 0 || undefined}>{remaining
     ? [Math.floor(remaining / 3600), Math.floor(remaining / 60) % 60, remaining % 60]
         .map(value => String(value).padStart(2, "0")).join(":")
     : "Horário atingido. Atualize para confirmar."}</p>;
@@ -126,7 +127,7 @@ function NotificationFeed({ items }: { items: ContextItem[] }) {
   return (
     <ol className="context-notification-list" aria-label="Notificações">
       {items.map((item, index) => (
-        <li key={item.id} data-priority={item.priority ?? "normal"} data-enter={index < 3 ? index : undefined}>
+        <li key={item.id} data-activity={item.activity} data-priority={item.priority ?? "normal"} data-enter={index < 3 ? index : undefined}>
           <span className="context-timeline-node" aria-hidden="true" />
           <article>
             {item.priority === "important" ? (
@@ -168,6 +169,21 @@ export function ContextSurface({ payload, onClose, kinds, onSelectKind }: Contex
   const closeButton = useRef<HTMLButtonElement>(null);
   const backdropDown = useRef(false);
   const visible = payload !== null;
+  const scroll = useRef<HTMLDivElement>(null);
+  const offsets = useRef({ news: 0, notifications: 0 });
+  const kind = payload?.kind;
+
+  // A combined request shares the dialog and focus, not the reading position.
+  useLayoutEffect(() => {
+    if (!kind) offsets.current = { news: 0, notifications: 0 };
+    else if (scroll.current) scroll.current.scrollTop = offsets.current[kind];
+  }, [kind]);
+
+  function select(next: ContextKind) {
+    if (!kind || next === kind) return;
+    offsets.current[kind] = scroll.current?.scrollTop ?? 0;
+    onSelectKind?.(next);
+  }
 
   useEffect(() => {
     const el = dialog.current;
@@ -204,7 +220,7 @@ export function ContextSurface({ payload, onClose, kinds, onSelectKind }: Contex
 
   return (
     <dialog ref={dialog} className="context-surface" data-testid="context-surface"
-      data-kind={payload.kind} data-variant={important ? "priority" : isNews && payload.items.length > 1 ? "brief" : "compact"}
+      data-kind={payload.kind} data-ready={isReady || undefined} data-variant={important ? "priority" : isNews && payload.items.length > 1 ? "brief" : "compact"}
       aria-labelledby={`${id}-title`} aria-modal="true"
       onPointerDown={handleBackdropDown} onClick={handleBackdropClick}
       onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
@@ -224,16 +240,16 @@ export function ContextSurface({ payload, onClose, kinds, onSelectKind }: Contex
         </header>
         {combined ? (
           <div className="context-kind-switch" role="group" aria-label="Tipo de resultado">
-            <button type="button" aria-pressed={isNews} onClick={() => combined("news")}>
+            <button type="button" aria-pressed={isNews} onClick={() => select("news")}>
               <Newspaper aria-hidden="true" /> Notícias
             </button>
-            <button type="button" aria-pressed={!isNews} onClick={() => combined("notifications")}>
+            <button type="button" aria-pressed={!isNews} onClick={() => select("notifications")}>
               <Bell aria-hidden="true" /> Notificações
             </button>
           </div>
         ) : null}
         <span className="context-sr" aria-live="polite" aria-atomic="true">{announcedCount}</span>
-        <div className="context-scroll" tabIndex={0} role="region" aria-label="Resultados"
+        <div ref={scroll} className="context-scroll" tabIndex={0} role="region" aria-label="Resultados"
           aria-busy={payload.status === "loading" || undefined}>
           {isReady && payload.message ? <p className="context-scope">{payload.message}</p> : null}
           {isReady

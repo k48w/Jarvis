@@ -8,7 +8,7 @@
  *   `jarvis:tool-approval-request`, `jarvis:agent-update`, `jarvis:wake-detected`, `jarvis:companion-sync`).
  * - A alternância entre o aplicativo desktop (Tauri v2) e a landing page web (`LandingShowcase`).
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowUp,
@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/space-grotesk";
 import Stage, { type VisualTheme } from "./Stage";
-import { HudOverlay, VoiceSpectrum } from "./HudOverlay";
+import { HudOverlay } from "./HudOverlay";
 import { ResponseCard } from "./ResponseCard";
 import { ContextSurface } from "./ContextSurface";
 import { classifyContextRequests, contextTitle, type ContextKind, type ContextPayload } from "./context-contract";
@@ -397,6 +397,8 @@ function App() {
 
   const audioRef = useRef<AudioEngine | null>(null);
   const speechRef = useRef<SpeechQueue | null>(null);
+  const [preparingMic, setPreparingMic] = useState(false);
+  const captureId = useRef(0);
   const micRef = useRef<MicRecorder | null>(null);
   const nativeMicRecordingRef = useRef(false);
   const nativeMicStartRef = useRef<Promise<void> | null>(null);
@@ -707,7 +709,8 @@ function App() {
 
   async function startNewConversation(projectId?: string | null) {
     dismissContext();
-    if (isStreamingRef.current) await stopAll();
+    if (isStreamingRef.current || micRef.current || nativeMicRecordingRef.current ||
+        browserSpeechRef.current || modeRef.current === "thinking") await stopAll();
     const conv = await createConversation(undefined, projectId ?? null);
     setActiveConvId(conv.id);
     activeConvIdRef.current = conv.id;
@@ -731,15 +734,31 @@ function App() {
     }
   }
 
+  function discardCapture() {
+    ++captureId.current;
+    setPreparingMic(false);
+    audioLevelRef.current = 0;
+    const recognition = browserSpeechRef.current;
+    browserSpeechRef.current = null;
+    recognition?.stop();
+    const recorder = micRef.current;
+    micRef.current = null;
+    if (recorder) void recorder.stop().catch(() => {});
+    if (nativeMicRecordingRef.current) {
+      nativeMicRecordingRef.current = false;
+      discardingMicRef.current = true;
+      void (nativeMicStartRef.current ?? Promise.resolve()).catch(() => {})
+        .then(() => stopNativeMicRecording()).catch(() => {})
+        .finally(() => { discardingMicRef.current = false; });
+    }
+  }
+
   async function stopAll() {
     dismissContext();
     clearIdleTimer();
     window.clearTimeout(handsFreeTimerRef.current);
     handsFreeSessionRef.current = false;
-    if (nativeMicRecordingRef.current) {
-      nativeMicRecordingRef.current = false;
-      void stopNativeMicRecording().catch(() => {});
-    }
+    discardCapture();
     isStreamingRef.current = false;
     setIsStreaming(false);
     getSpeechQueue().stop();
@@ -777,21 +796,7 @@ function App() {
     setIsDragOver(false);
     setErrorBanner(null);
     getSpeechQueue().stop();
-    // A typed utility can also arrive while the microphone is listening.
-    // Discard that unrelated capture instead of transcribing into a new turn.
-    const recognition = browserSpeechRef.current;
-    browserSpeechRef.current = null;
-    recognition?.stop();
-    const recorder = micRef.current;
-    micRef.current = null;
-    if (recorder) void recorder.stop().catch(() => {});
-    if (nativeMicRecordingRef.current) {
-      nativeMicRecordingRef.current = false;
-      discardingMicRef.current = true;
-      void (nativeMicStartRef.current ?? Promise.resolve()).catch(() => {})
-        .then(() => stopNativeMicRecording()).catch(() => {})
-        .finally(() => { discardingMicRef.current = false; });
-    }
+    discardCapture();
     notifyMascot(null);
     if (fromMic) {
       activate("responding", { suppressLoop: true });
@@ -838,6 +843,10 @@ function App() {
       return;
     }
 
+    if (!fromMic && (nativeMicRecordingRef.current || micRef.current || browserSpeechRef.current)) {
+      discardCapture();
+      activate("idle");
+    }
     if (fromMic && isHandsFreeStopPhrase(baseText)) {
       handsFreeSessionRef.current = false;
       window.clearTimeout(handsFreeTimerRef.current);
@@ -1006,6 +1015,8 @@ function App() {
     if (listeningStopGuardRef.current) return;
     listeningStopGuardRef.current = true;
 
+    const id = captureId.current;
+    setPreparingMic(false);
     const useNativeMic = nativeMicRecordingRef.current;
     nativeMicRecordingRef.current = false;
     const recorder = micRef.current;
@@ -1020,12 +1031,14 @@ function App() {
       const { audioBase64, mimeType, hadAudio } = useNativeMic
         ? await stopNativeMicRecording()
         : await recorder!.stop();
+      if (id !== captureId.current) return;
       if (!hadAudio) {
         activate("idle");
         listeningStopGuardRef.current = false;
         return;
       }
       const transcript = await transcribeAudio(audioBase64, mimeType);
+      if (id !== captureId.current) return;
       const clean = transcript.trim();
       if (clean) {
         listeningStopGuardRef.current = false;
@@ -1036,6 +1049,7 @@ function App() {
       activate("idle");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (id !== captureId.current) return;
       if (msg.includes("NO_STT_PROVIDER")) {
         setErrorBanner(
           "Configure sua chave da ElevenLabs (Ajustes → Voz) ou Gemini (Ajustes → IA) para usar o microfone.",
@@ -1045,14 +1059,19 @@ function App() {
       }
       activate("idle");
     } finally {
-      listeningStopGuardRef.current = false;
+      if (id === captureId.current) listeningStopGuardRef.current = false;
     }
   }
 
   async function toggleListen() {
     if (isStreamingRef.current || modeRef.current === "thinking" || contextOpenRef.current || discardingMicRef.current) return;
 
-    if (modeRef.current === "listening") {
+    if (browserSpeechRef.current || nativeMicRecordingRef.current || micRef.current) {
+      if (modeRef.current !== "listening") {
+        discardCapture();
+        activate("idle");
+        return;
+      }
       if (browserSpeechRef.current) {
         browserSpeechRef.current.stop();
       } else {
@@ -1074,6 +1093,12 @@ function App() {
     const useBrowserSpeech =
       cfg.stt_engine === "browser" || (!hasCloudStt && isBrowserSpeechAvailable());
 
+    const id = ++captureId.current;
+    const started = () => {
+      if (id !== captureId.current) return;
+      setPreparingMic(false);
+      activate("listening");
+    };
     if (useBrowserSpeech) {
       if (!isBrowserSpeechAvailable()) {
         setErrorBanner(
@@ -1081,12 +1106,13 @@ function App() {
         );
         return;
       }
-      activate("listening");
-      const session = listenWithBrowserSpeech();
-      browserSpeechRef.current = session;
+      setPreparingMic(true);
       try {
+        const session = listenWithBrowserSpeech(started);
+        browserSpeechRef.current = session;
         const text = await session.promise;
-        if (browserSpeechRef.current !== session) return;
+        if (id !== captureId.current) return;
+        setPreparingMic(false);
         browserSpeechRef.current = null;
         if (text) {
           await submitText(text, true);
@@ -1094,7 +1120,8 @@ function App() {
           activate("idle");
         }
       } catch (err) {
-        if (browserSpeechRef.current !== session) return;
+        if (id !== captureId.current) return;
+        setPreparingMic(false);
         browserSpeechRef.current = null;
         setErrorBanner(err instanceof Error ? err.message : String(err));
         activate("idle");
@@ -1110,7 +1137,7 @@ function App() {
     }
 
     listeningStopGuardRef.current = false;
-    activate("listening");
+    setPreparingMic(true);
 
     if (isTauri) {
       let starting: Promise<void> | null = null;
@@ -1119,7 +1146,10 @@ function App() {
         starting = startNativeMicRecording(cfg.auto_listen_vad, cfg.mic_device_id);
         nativeMicStartRef.current = starting;
         await starting;
+        if (nativeMicRecordingRef.current) started();
       } catch (err) {
+        if (id !== captureId.current) return;
+        setPreparingMic(false);
         if (!nativeMicRecordingRef.current) return;
         nativeMicRecordingRef.current = false;
         setErrorBanner(
@@ -1145,7 +1175,14 @@ function App() {
         },
         cfg.mic_device_id,
       );
+      if (id !== captureId.current) {
+        await recorder.stop().catch(() => {});
+        return;
+      }
+      if (micRef.current === recorder) started();
     } catch (err) {
+      if (id !== captureId.current) return;
+      setPreparingMic(false);
       micRef.current = null;
       setErrorBanner(
         err instanceof Error
@@ -1415,12 +1452,12 @@ function App() {
   }, [config.wake_word_enabled, config.mic_device_id]);
 
   useEffect(() => {
-    const busyVoice = mode !== "idle" || isStreaming || isSpeaking || contextOpen;
+    const busyVoice = preparingMic || mode !== "idle" || isStreaming || isSpeaking || contextOpen;
     wakeMonitorRef.current?.setPaused(busyVoice);
     if (isTauri) {
       void setNativeWakePaused(busyVoice).catch(() => {});
     }
-  }, [mode, isStreaming, isSpeaking, contextOpen]);
+  }, [mode, isStreaming, isSpeaking, contextOpen, preparingMic]);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -1452,6 +1489,7 @@ function App() {
 
     track(
       onMicError((err) => {
+        setPreparingMic(false);
         nativeMicRecordingRef.current = false;
         if (contextOpenRef.current || discardingMicRef.current) return;
         setErrorBanner(err);
@@ -2015,6 +2053,27 @@ function App() {
     : null;
   const outgoingText = outgoing?.conversationId === activeConvId ? outgoing.text : "";
   const hasThread = messages.length > 0 || !!outgoingText || isStreaming;
+  // Keep the details trigger above the greeting when notices, files or a
+  // multiline draft resize the dock. No per-frame geometry reads.
+  useLayoutEffect(() => {
+    const viewport = threadViewportRef.current;
+    const welcome = viewport?.querySelector<HTMLElement>(".console-welcome");
+    const workspace = viewport?.closest<HTMLElement>(".workspace");
+    if (!welcome || !workspace || !viewport) return;
+    const position = () => {
+      const gap = workspace.getBoundingClientRect().bottom - welcome.getBoundingClientRect().top;
+      workspace.style.setProperty("--greeting-bottom", gap + "px");
+    };
+    const observer = new ResizeObserver(position);
+    observer.observe(viewport);
+    observer.observe(welcome);
+    position();
+    return () => {
+      observer.disconnect();
+      workspace.style.removeProperty("--greeting-bottom");
+    };
+  }, [workspaceView, hasThread, immersive, showLanding]);
+
   const currentTitle = conversations.find((c) => c.id === activeConvId)?.title ?? "";
   const activeProject = projects.find((p) => p.id === activeProjectId);
   const openAiSettings = () => {
@@ -2061,6 +2120,9 @@ function App() {
       id={workspaceView === "core" && !immersive ? "nucleus" : undefined}
       data-reading={hasThread || contextOpen || undefined}
       data-speaking={isSpeaking || undefined}
+      data-signal={errorBanner ? "error" : preparingMic ? "preparing" : isSpeaking ? "speaking" : mode}
+      data-projection={contextPayload?.status === "ready" && contextPayload.items.length
+        ? contextPayload.kind : undefined}
       data-context-open={contextOpen || undefined}
       data-reduced={reduced || undefined}
       onDragOver={(e) => {
@@ -2221,7 +2283,7 @@ function App() {
           </section>
         ) : workspaceView === "core" && (
           <CoreSidebar
-            status={statusLabel[mode]}
+            status={preparingMic ? "Preparando microfone" : isSpeaking ? "Falando" : statusLabel[mode]}
             connection={!isTauri ? "Sem conexão de IA nesta prévia" : config.provider === "local" ? `Configurar IA local · ${config.local_model}` : isProviderConfigured ? providerLabel(config) : "Configurar conexão de IA"}
             preview={!isTauri}
             wakeWord={config.wake_word_enabled}
@@ -2508,12 +2570,6 @@ function App() {
               </div>
             )}
 
-            <VoiceSpectrum
-              state={mode}
-              audioLevel={audioLevelRef}
-              active={mode === "listening" || isSpeaking || mode === "thinking"}
-            />
-
             <div className="composer">
               {(attachedImage || attachedFiles.length > 0) && (
                 <div className="attachment-tray" aria-label="Anexos prontos para enviar">
@@ -2565,6 +2621,14 @@ function App() {
               />
 
               <form
+                onKeyDown={(e) => {
+                  if (e.key !== "Escape" || e.nativeEvent.isComposing || (!preparingMic && mode !== "listening")) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  discardCapture();
+                  activate("idle");
+                  inputRef.current?.focus();
+                }}
                 onSubmit={(e) => {
                   e.preventDefault();
                   void submitText();
@@ -2574,7 +2638,7 @@ function App() {
                   ref={inputRef}
                   aria-label="Mensagem"
                   value={draft}
-                  placeholder="Fale com o JARVIS…"
+                  placeholder={preparingMic ? "Preparando microfone…" : mode === "listening" ? "Ouvindo…" : "Fale com o JARVIS…"}
                   maxLength={4000}
                   onChange={(e) => setDraft(e.target.value)}
                   onPaste={(e) => {
@@ -2603,6 +2667,7 @@ function App() {
                     }
                   }}
                 />
+                <span className="signal-line" aria-hidden="true" />
                 <div className="console-form-footer">
                 <div className="form-actions">
                   <button
@@ -2631,13 +2696,13 @@ function App() {
                   <button
                     type="button"
                     className="mic"
-                    aria-label="Falar pelo microfone"
-                    title="Falar pelo microfone"
+                    aria-label={preparingMic ? "Cancelar microfone" : mode === "listening" ? "Concluir ditado" : "Falar pelo microfone"}
+                    title={preparingMic ? "Cancelar microfone" : mode === "listening" ? "Concluir ditado" : "Falar pelo microfone"}
                     aria-pressed={mode === "listening"}
                     disabled={isStreaming || mode === "thinking"}
                     onClick={() => void toggleListen()}
                   >
-                    <Mic />
+                    {preparingMic ? <X /> : <Mic />}
                   </button>
                   {busy ? (
                     <button
@@ -2645,7 +2710,10 @@ function App() {
                       className="send stop"
                       aria-label="Interromper"
                       title="Interromper resposta"
-                      onClick={() => void stopAll()}
+                      onClick={() => {
+                        void stopAll();
+                        inputRef.current?.focus();
+                      }}
                     >
                       <Square />
                     </button>

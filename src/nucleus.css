@@ -1,6 +1,6 @@
 /* Scope the choreography to Conversa. Keep a stable drawing buffer throughout. */
 #nucleus:not(.immersive) {
-  --travel: 680ms cubic-bezier(.2,.72,.18,1);
+  --travel: 540ms cubic-bezier(.32,.04,.16,1);
   --orbit: translate(0,0) scale(1);
   --command-zone: clamp(140px,21vh,202px);
   --edge-gap: clamp(20px,4vh,44px);
@@ -19,14 +19,15 @@
   & .core-viewport::after { background:linear-gradient(0deg,#000,transparent 15%,transparent 86%,#000) }
   & .core-viewport .hud-vignette { opacity:.28 }
   & .core-status-anchor {
-    top:auto; bottom:calc(var(--edge-gap) + 148px); left:50%;
+    top:auto; bottom:calc(var(--greeting-bottom, 174px) + 5px); left:50%;
     transform:translateX(-50%);
   }
+  &:not([data-reading]) .core-status-anchor { transition:none }
   & .core-status-trigger {
     background:none; border:0; min-height:32px; text-transform:none;
     font-size:12px; letter-spacing:.04em; color:#b3d4e3;
   }
-  &[data-state="idle"] .core-status-trigger:not(:hover,:focus-visible,[aria-expanded=true]) span {
+  &[data-signal="idle"] .core-status-trigger:not(:hover,:focus-visible,[aria-expanded=true]) span {
     position:absolute; clip-path:inset(50%); width:1px; overflow:hidden;
   }
   & .core-mascot-dock { right:3vw; bottom:var(--edge-gap); opacity:1 }
@@ -84,7 +85,7 @@
   & .nucleus-light {
     position:fixed; inset:5vh auto auto 31vw; width:69vw; height:80vh;
     color:var(--accent); opacity:0; pointer-events:none; transform-origin:0 50%;
-    transform:scale(.04,.05); transition:transform var(--travel),opacity 280ms;
+    transform:scale(.04,.05); transition:transform 300ms ease-in,opacity 160ms ease-in;
     mask-image:linear-gradient(90deg,black 70%,transparent);
   }
   & .conversation::after {
@@ -103,12 +104,34 @@
     & .core-status-anchor { left:24vw; bottom:18% }
     & .conversation::before { opacity:1; transform:scaleX(1) }
   }
-  &[data-speaking] .conversation::before, &[data-state="responding"] .conversation::before {
-    animation:light-breathe 2.2s ease-in-out infinite alternate;
+  &[data-signal="responding"] .conversation::before, &[data-speaking] .conversation::before {
+    animation:light-arrival 560ms var(--shell-ease) both;
+  }
+  & .composer form { position:relative }
+  & .composer .signal-line {
+    position:absolute; pointer-events:none; top:-1px; left:12%; width:76%; height:2px;
+    color:var(--accent); background:linear-gradient(90deg,transparent,currentColor,transparent);
+    opacity:0; transform:scaleX(.04); transition:opacity 180ms ease, transform 260ms var(--shell-ease);
+  }
+  & .composer form:focus-within .signal-line { opacity:.45; transform:scaleX(.52) }
+  &[data-signal="preparing"] .composer .signal-line { opacity:.52; transform:translateX(38%) scaleX(.17) }
+  &[data-signal="listening"] .composer .signal-line { opacity:1; transform:scaleX(1) }
+  &[data-signal="thinking"] .composer .signal-line {
+    opacity:1; transform:scaleX(.32); animation:signal-gather 520ms var(--shell-ease);
+  }
+  &[data-signal="error"] .composer .signal-line { opacity:1; color:#ffab89; transform:scaleX(.8) }
+  &[data-signal="error"] .core-status-trigger i { background:#ffab89; box-shadow:none }
+  & .composer textarea { field-sizing:content; min-height:42px; max-height:122px; height:auto }
+  & .conversation-bottom .composer textarea { height:auto }
+  & .conversation-bottom .composer form:focus-within {
+    border-color:rgba(var(--accent-rgb),.42); box-shadow:0 0 20px rgba(var(--accent-rgb),.05);
   }
   &[data-state="listening"] .composer form { border-color:var(--accent); box-shadow:0 0 28px rgba(var(--accent-rgb),.18) }
+  &[data-projection] .nucleus-light {
+    opacity:1; transform:scale(1); transition:transform var(--travel),opacity 220ms ease-out;
+  }
+  &[data-projection="notifications"] .nucleus-light { transform:scale(1,.92) }
   &[data-context-open] {
-    & .nucleus-light { opacity:1; transform:scale(1) }
     & .conversation-scroll, & .core-status-anchor { visibility:hidden }
     & .core-mascot-dock { pointer-events:none }
   }
@@ -126,13 +149,60 @@
   & .context-notification-list article, & .context-kind-switch { border-color:transparent }
   & .context-notification-list article { padding-block:9px }
   & .context-heading-icon, & .context-receiver { display:none }
-  & .context-heading h2 { font-size:clamp(24px,2.65vw,42px); font-weight:450; letter-spacing:-.025em }
   & .context-eyebrow { color:var(--accent); letter-spacing:.2em }
-  & .context-news-lead h3 { font-size:clamp(19px,1.85vw,31px); font-weight:500; line-height:1.18 }
-  & .context-scroll { padding-bottom:8px }
-  & .context-notification-list h3 { font-size:clamp(16px,1.4vw,22px) }
+  & .context-scroll {
+    padding-bottom:20px; scrollbar-gutter:stable; overscroll-behavior:contain;
+    mask-image:linear-gradient(black calc(100% - 18px),transparent);
+  }
+  & .context-kind-switch { gap:16px; padding-block:0 }
+  & .context-kind-switch button {
+    border:none; border-bottom:1px solid transparent; background:none; border-radius:0;
+    padding:4px 0; font-size:13px;
+  }
+  & .context-kind-switch button[aria-pressed=true] {
+    color:var(--accent); border-bottom-color:currentColor; background:none;
+  }
+  & .context-counter { border:none; color:#c2d5df; font-variant-numeric:tabular-nums }
+  & .context-scope { margin-top:9px; max-width:60ch }
+  & .context-heading h2 { font-size:clamp(20px,1.8vw,28px); font-weight:450; letter-spacing:-.025em }
+  & .context-news-lead { min-height:0; padding-top:7px }
+  & .context-news-lead-copy { max-width:100% }
+  & .context-news-lead h3 {
+    max-width:30ch; font-size:clamp(23px,2.32vw,38px); letter-spacing:-.028em;
+    font-weight:500; line-height:1.13; text-wrap:pretty;
+  }
+  & .context-news-lead p { font-size:clamp(14px,1.13vw,18px); line-height:1.48 }
+  & .context-undated { color:#bfd0da; font-size:12px }
+  & .context-news-list h3 { font-size:clamp(15px,1.12vw,19px) }
+  & .context-news-lead-copy { animation:headline-in 340ms var(--shell-ease) both }
+  & .context-index { color:var(--accent) }
+  & .context-notification-list::before {
+    background:linear-gradient(transparent,rgba(var(--accent-rgb),.53),transparent);
+    transform-origin:top; animation:timeline-in 400ms var(--shell-ease) both;
+  }
+  & .context-notification-list h3 { font-size:clamp(16px,1.4vw,22px); font-weight:500; letter-spacing:-.012em }
+  & .context-notification-list li[data-activity="timer"] .context-timeline-node {
+    background:var(--accent); box-shadow:0 0 10px rgba(var(--accent-rgb),.5);
+  }
+  & .context-notification-list [role="timer"][data-running] {
+    font:400 clamp(32px,3.7vw,60px)/1.1 "Space Grotesk Variable",sans-serif;
+    font-variant-numeric:tabular-nums; color:#eefbff; letter-spacing:.015em; margin:4px 0;
+    text-shadow:0 0 18px rgba(var(--accent-rgb),.2);
+  }
+  & .context-notification-list li[data-activity="timer"] h3 { color:var(--accent); font-size:16px }
+  & dialog.context-surface:not([data-ready]) .context-feedback {
+    background:none; border:none; text-align:left; justify-items:start; padding:16px 26px;
+  }
+  & .context-scroll:focus-visible { outline-offset:-3px }
+  &[data-context-open] .core-mascot-dock .mascot-bubble { visibility:hidden }
 }
-@keyframes light-breathe { to { opacity:.48; transform:scale(.8,1.12) } }
+@keyframes light-arrival {
+  from { opacity:.2; transform:scaleX(.3) }
+  to { opacity:1; transform:scaleX(1) }
+}
+@keyframes timeline-in { from { transform:scaleY(0) } }
+@keyframes headline-in { from { opacity:.32; transform:translateX(-10px) } }
+@keyframes signal-gather { from { transform:scaleX(.95); opacity:.3 } }
 @keyframes read-in { from { opacity:0; transform:translateX(-20px) } }
 @keyframes notice-in { from { opacity:0; transform:translate(-12px,8px) } }
 @media(max-width:850px) {
@@ -150,6 +220,9 @@
     & .context-heading { padding:7px 14px }
     & .context-heading h2 { font-size:20px }
     & .context-eyebrow { letter-spacing:.04em }
+    & .context-news-lead h3 { font-size:21px }
+    & .context-notification-list [role="timer"][data-running] { font-size:32px }
+    & .context-news-content { padding-inline:14px }
     & .conversation::after { inset:20vh auto auto 35vw; width:30vw }
     & .conversation::before { left:0; width:100vw }
   }
@@ -165,5 +238,5 @@
 @media(prefers-reduced-motion:reduce) {
   #nucleus :is(.conversation,.core-sidebar,.context-surface),
   #nucleus :is(.conversation,.core-sidebar,.context-surface) *,
-  #nucleus .conversation::before, #nucleus .conversation::after { transition:none!important; animation:none!important }
+  #nucleus .context-notification-list::before, #nucleus .conversation::before, #nucleus .conversation::after { transition:none!important; animation:none!important }
 }

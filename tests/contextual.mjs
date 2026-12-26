@@ -483,6 +483,14 @@ function installMockIpc() {
         sent.push({command, ...args});
         return "OK";
       }
+      if (command === "start_native_mic_recording") {
+        sent.push({command});
+        return new Promise(resolve => real.set(sent.length, resolve));
+      }
+      if (command === "stop_native_mic_recording" || command === "cancel_chat") {
+        sent.push({command});
+        return {hadAudio:false};
+      }
       if (command === "send_message") {
         sent.push({ command, id: args.conversationId, occurrence: args.occurrence });
         return { id: args.conversationId, messages: [] };
@@ -497,7 +505,7 @@ function installMockIpc() {
       if (command === "get_key_status") return {
         gemini: { configured: false, preview: null },
         google_client_secret: { configured: false, preview: null },
-        elevenlabs: { configured: false, preview: null },
+        elevenlabs: { configured: location.hash === "#mic-fixture", preview: null },
       };
       if (command === "get_chatgpt_auth_status" || command === "get_google_auth_status") {
         return { connected: false };
@@ -525,6 +533,44 @@ const mockNews = {
     { id: "qa-internal", title: "Endereço local não pode aparecer", summary: "Inválido", url: "http://127.0.0.1/foo" },
   ],
 };
+
+async function signalChecks(p) {
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await p.goto(url + "#mic-fixture");
+  await p.reload();
+  const core = p.locator("#nucleus");
+  const signal = state => assertEventually(p, async () => await core.getAttribute("data-signal") === state, state);
+  const count = async command => (await calls(p)).filter(v => v.command === command).length;
+  await composer(p).waitFor();
+  await exact(p,"Falar pelo microfone").click();
+  await signal("preparing");
+  await assertEventually(p, () => p.evaluate(() =>
+    document.querySelector(".core-status-trigger").getBoundingClientRect().bottom <=
+      document.querySelector(".console-welcome h1").getBoundingClientRect().top
+  ), "A connection notice must not place the microphone status over the greeting");
+  await proof(p,"V2-Preparando-IPC.png");
+  assert.equal(await core.getAttribute("data-state"), "idle");
+  await exact(p,"Cancelar microfone").click();
+  await p.evaluate(() => window.__QA_CONTEXT__.resolve());
+  await signal("idle");
+  await assertEventually(p,async()=>await count("stop_native_mic_recording")===1,"Discard late start");
+  await exact(p,"Falar pelo microfone").click();
+  await signal("preparing");
+  await p.evaluate(() => window.__QA_CONTEXT__.resolve());
+  await signal("listening");
+  await proof(p,"V2-Escuta-IPC.png");
+  await p.keyboard.press("Escape");
+  await signal("idle");
+  assert.equal(await count("send_message"),0);
+  await submit(p,"Uma solicitação de teste");
+  await signal("thinking");
+  await proof(p,"V2-Processando-IPC.png");
+  await exact(p,"Interromper").click();
+  await signal("idle");
+  assert.equal(await count("cancel_chat"),1);
+  await waitForFocus(p,composer(p));
+  console.log("PASS mock mic preparation, stale completion, listening, Escape and chat interruption");
+}
 
 async function queuedWork(p) {
   await ready(p);
@@ -617,12 +663,16 @@ async function nativePath(p) {
   const empty = await opened(p, "notifications", /empty/);
   await empty.getByText("Nenhum aviso de teste por aqui.", { exact: true }).waitFor();
   assert.equal(await empty.locator("a[href]").count(), 0);
+  assert.equal(await p.locator("#nucleus[data-projection]").count(), 0);
+  await proof(p, "V2-Vazio-IPC.png");
   await dismissViaEscape(p);
 
   await setNative(p, "reject");
   await submit(p, "Jarvis, mostre as notícias de hoje");
   const error = await opened(p, "news", /error/);
   assert.equal(await error.locator("a[href]").count(), 0);
+  assert.equal(await p.locator("#nucleus[data-projection]").count(), 0);
+  await proof(p, "V2-Erro-IPC.png");
   assert.equal(await error.getByText("Manchete do teste IPC").count(), 0);
   assert.equal(await error.getByText(/simulaç|simulad|prévia|mock network failure/i).count(), 0,
     "Native failure cannot be relabeled as demo or expose underlying error details");
@@ -635,6 +685,11 @@ async function nativePath(p) {
   const voice = await opened(p, "notifications", /ready/);
   await voice.getByText("Timer de teste concluído", { exact: true }).waitFor();
   assert.match(await voice.getByRole("timer").innerText(), /^00:\d\d:\d\d$/);
+  await assertEventually(p, () => p.locator(".core-viewport").evaluate(el => {
+    const frame = el.getBoundingClientRect();
+    const canvas = el.querySelector("canvas")?.getBoundingClientRect();
+    return canvas && Math.abs(canvas.width - frame.width) < 2 && Math.abs(canvas.height - frame.height) < 2;
+  }), "Canvas fills the transformed viewport with reduced motion");
   await proof(p, "JARVIS-Nucleo-06-Timer-IPC.png");
   assert.equal(await voice.getAttribute("data-variant"), "priority", "A real important item changes notification composition");
   await dismissViaEscape(p, false);
@@ -644,6 +699,7 @@ async function nativePath(p) {
   await setNative(p, "delay");
   await submit(p, "Notícias de hoje");
   await opened(p, "news", /loading/);
+  assert.equal(await p.locator("#nucleus[data-projection]").count(), 0);
   await dismissViaEscape(p);
   await navigate(p, "Nova conversa pelo menu");
   await p.evaluate((data) => window.__QA_CONTEXT__.resolve(data), mockNews);
@@ -807,6 +863,7 @@ try {
   await nativePath(nativePage);
   await queuedWork(nativePage);
   await nativeMascotPath(nativePage);
+  await signalChecks(nativePage);
   assert.deepEqual([...external], [], "No fixture network calls");
   assert.deepEqual(errors, [], "No uncaught page errors");
   console.log("PASS contextual integration; no external requests or page errors. Captures:", output);

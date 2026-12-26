@@ -399,6 +399,8 @@ function WebGLStage(props: StageProps) {
 
   return (
     <Canvas
+      // Measure layout pixels. The parent already scales the complete scene.
+      resize={{ offsetSize: true }}
       frameloop={hidden ? "never" : props.state==="idle" ? "demand" : "always"}
       camera={{ fov: 30, near: 0.1, far: 100, position: [0, 0, 7] }}
       dpr={[1, settings[props.quality].dpr]}

@@ -36,6 +36,17 @@ await ready();
 await orb.locator('canvas').waitFor();
 await p.mouse.move(4,4);
 await shot('01-Repouso');
+assert.equal(await p.locator('dialog[open]').count(),0);
+assert.equal(await p.locator('[data-projection]').count(),0);
+const height = (await input.boundingBox()).height;
+await input.fill('linha de teste\n'.repeat(12));
+assert.ok((await input.boundingBox()).height > height);
+assert.ok((await input.boundingBox()).height <= 123);
+await p.waitForFunction(() =>
+  document.querySelector(".core-status-trigger").getBoundingClientRect().bottom <=
+    document.querySelector(".console-welcome h1").getBoundingClientRect().top
+);
+await input.fill('');
 const surface=await orb.locator('canvas').elementHandle();
 const home=await orb.boundingBox();
 const dock=await input.boundingBox();
@@ -52,6 +63,14 @@ await dialog.waitFor();
 await shot('03-Avisos');
 await dialog.getByRole('button',{name:/notícias/i}).first().click();
 await shot('04-Noticias');
+assert.equal(await p.locator('main').getAttribute('data-projection'), 'news');
+const results=dialog.getByRole('region',{name:'Resultados'});
+const offset=await results.evaluate(el => { el.scrollTop=120; return el.scrollTop; });
+assert.ok(offset>0);
+await dialog.getByRole('button',{name:/notificações/i}).first().click();
+assert.equal(await results.evaluate(el=>el.scrollTop),0);
+await dialog.getByRole('button',{name:/notícias/i}).first().click();
+assert.equal(await results.evaluate(el=>el.scrollTop),offset);
 await p.keyboard.press('Escape');
 await dialog.waitFor({state:'hidden'});
 assert.equal(await p.locator('.response-body').count(),1);
@@ -65,8 +84,13 @@ for (const width of [1024,390]){
   await send("Notícias de hoje");
   await dialog.waitFor();
   await shot('05-'+width);
+  const canvasBox=await orb.locator("canvas").boundingBox();
+  const viewportBox=await orb.boundingBox();
+  assert.ok(Math.abs(canvasBox.width-viewportBox.width)<2, 'No double scaling after resizing');
+  assert.ok(Math.abs(canvasBox.height-viewportBox.height)<2);
   assert.equal(await orb.evaluate(el=>el.getAnimations().length),0);
   assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await p.keyboard.press('Escape');
   await dialog.waitFor({state:'hidden'});
 }

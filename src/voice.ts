@@ -226,7 +226,7 @@ export function isBrowserSpeechAvailable(): boolean {
   return Boolean(w.SpeechRecognition || w.webkitSpeechRecognition);
 }
 
-export function listenWithBrowserSpeech(): {
+export function listenWithBrowserSpeech(onAudioStart?: () => void): {
   promise: Promise<string>;
   stop: () => void;
 } {
@@ -234,6 +234,7 @@ export function listenWithBrowserSpeech(): {
     string,
     new () => {
       lang: string;
+      onaudiostart: (() => void) | null;
       interimResults: boolean;
       maxAlternatives: number;
       onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
@@ -258,6 +259,7 @@ export function listenWithBrowserSpeech(): {
   let settled = false;
 
   const promise = new Promise<string>((resolve, reject) => {
+    rec.onaudiostart = () => { if (!settled) onAudioStart?.(); };
     rec.onresult = (e) => {
       const first = e.results?.[0]?.[0]?.transcript;
       if (first) finalText = first;
