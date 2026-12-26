@@ -2027,10 +2027,10 @@ function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (contextOpenRef.current) return;
+      if (contextOpenRef.current || e.isComposing || e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (!e.repeat) setPaletteOpen((prev) => !prev);
         return;
       }
       if (e.key === "Escape") {
@@ -2038,13 +2038,21 @@ function App() {
         setDrawer("none");
         setImmersive(false);
       }
-      if (e.key === "F11" || (e.altKey && e.key === "Enter")) {
-        e.preventDefault();
-        void handleToggleFullscreen();
-      }
     };
+    // Capture before the composer, BrowserView and palette interpret Enter.
+    const fullscreen = (e: KeyboardEvent) => {
+      if (contextOpenRef.current || e.isComposing || e.defaultPrevented) return;
+      if (e.key !== "F11" && !(e.altKey && e.key === "Enter")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) void handleToggleFullscreen();
+    };
+    window.addEventListener("keydown", fullscreen, true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", fullscreen, true);
+      window.removeEventListener("keydown", onKey);
+    };
   }, []);
 
   useEffect(

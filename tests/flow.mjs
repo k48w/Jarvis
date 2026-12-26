@@ -24,6 +24,7 @@ try {
   await p.evaluate(()=>{
     const ipc=window.__TAURI_INTERNALS__, invoke=ipc.invoke.bind(ipc);
     ipc.invoke=async (cmd,args)=>{
+      if(cmd==="toggle_fullscreen") window.toggles=(window.toggles||0)+1;
       if(cmd!=="send_message") return invoke(cmd,args);
       if(args.text.startsWith("Falha local")) throw new Error("Serviço indisponível no teste");
       window.turnId=args.conversationId;
@@ -38,10 +39,21 @@ try {
   const send=async text=>{await input.fill(text);await input.press("Enter");await btn("Interromper").waitFor()};
   const emit=data=>p.evaluate(ev=>window.__QA_CONTEXT__.emit("jarvis:chat-event",{conversationId:window.turnId,...ev}),data);
   const done=(text,tool_events=[])=>emit({type:"done",message:{id:crypto.randomUUID(),role:"assistant",text,tool_events}});
+  await input.fill("Manter este rascunho");
+  await input.press("Alt+Enter");
+  assert.equal(await input.inputValue(),"Manter este rascunho");
+  assert.equal(await p.evaluate(()=>window.toggles),1);
+  assert.equal(await p.evaluate(()=>!!window.turnId),false);
+  await input.fill("");
   await input.focus();
   await p.keyboard.press("Control+k");
   const search=p.getByLabel("Buscar comando rápido");
   await search.waitFor();
+  await search.press("Alt+Enter");
+  assert.equal(await p.evaluate(()=>window.toggles),2);
+  assert.equal(await p.evaluate(()=>!!window.turnId),false);
+  assert.ok(await search.isVisible());
+  console.log("PASS Alt+Enter toggles only fullscreen in editor and palette");
   await search.press("ArrowUp");
   await shot("01-comandos");
   const option=p.locator(".cmd-palette-item.active");
