@@ -330,6 +330,11 @@ pub fn toggle_routine(data_dir: &Path, id: &str, enabled: bool) -> Result<Routin
         .iter_mut()
         .find(|r| r.id == id)
         .ok_or_else(|| "Rotina não encontrada.".to_string())?;
+    if enabled && (DateTime::parse_from_rfc3339(found.last_run_at.as_deref().unwrap_or(&found.created_at)).is_err()
+        || (found.schedule_kind == "daily" && found.daily_hhmm.as_deref()
+            .and_then(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").ok()).is_none())) {
+        return Err("Data ou horário inválido. Recrie esta rotina.".into());
+    }
     found.enabled = enabled;
     if !enabled && found.run_status.as_deref() == Some("queued") {
         found.complete("cancelled")
@@ -397,16 +402,25 @@ fn tick(dir: &Path, now: DateTime<Local>, restart: bool) -> Result<Vec<RoutineIt
         if !r.enabled || r.run_status.as_deref() == Some("queued") {
             continue;
         }
-        let previous =
-            DateTime::parse_from_rfc3339(r.last_run_at.as_deref().unwrap_or(&r.created_at))
-                .map_err(|_| "Data de rotina inválida")?
-                .with_timezone(&Local);
+        let Ok(previous) = DateTime::parse_from_rfc3339(
+            r.last_run_at.as_deref().unwrap_or(&r.created_at),
+        ) else {
+            // Quarantine only the broken schedule. Never guess a due date.
+            r.enabled = false;
+            r.run_status = Some("interrupted".into());
+            changed = true;
+            continue;
+        };
+        let previous = previous.with_timezone(&Local);
         let due = if r.schedule_kind == "daily" {
             let Some(time) = r
                 .daily_hhmm
                 .as_ref()
                 .and_then(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").ok())
             else {
+                r.enabled = false;
+                r.run_status = Some("interrupted".into());
+                changed = true;
                 continue;
             };
             let slot = now.date_naive().and_time(time);
@@ -490,6 +504,21 @@ fn queued_runs_survive_busy_restart_and_pause() {
     assert_eq!(history[0].status, "cancelled");
     assert_eq!(history[1].id, key);
 }
+#[test]
+fn malformed_date_does_not_stop_other_jobs() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let mut bad = create_routine(&dir, "a", "interval", Some(1), None, "a").unwrap();
+    let good = create_routine(&dir, "b", "interval", Some(1), None, "b").unwrap();
+    bad.created_at = "invalid".into();
+    persist_routines(&dir, &[bad.clone(), good.clone()]).unwrap();
+    let due = tick(&dir, Local::now() + chrono::Duration::minutes(2), true).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, good.id);
+    assert!(!list_routines(&dir).unwrap()[0].enabled);
+    assert!(toggle_routine(&dir, &bad.id, true).is_err());
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn daily_catches_up_once() {
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
