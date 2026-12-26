@@ -79,7 +79,7 @@
     font-size:clamp(17px,1.55vw,24px); line-height:1.55; color:#d6effb; letter-spacing:-.012em;
   }
   & .response-body p { font:inherit; color:inherit; margin:0 0 .65em }
-  & .response-hud:last-child .response-body p:only-child::first-line {
+  & .response-hud:last-child .response-body .reading-prose[data-short] > p:only-child::first-line {
     font-size:1.22em; color:white; font-weight:500;
   }
   & .nucleus-light {
@@ -101,7 +101,7 @@
   }
   &[data-reading] {
     --orbit:translate(-26vw,5vh) scale(.66);
-    & .core-status-anchor { left:24vw; bottom:18% }
+    & .core-status-anchor { left:24vw; bottom:max(18%,var(--dock-height,0px) + 6px) }
     & .conversation::before { opacity:1; transform:scaleX(1) }
   }
   &[data-signal="responding"] .conversation::before, &[data-speaking] .conversation::before {

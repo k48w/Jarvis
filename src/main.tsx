@@ -11,7 +11,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  ArrowDown,
   ArrowUp,
+  ListTree,
   Bell,
   ClipboardPaste,
   Clock,
@@ -169,6 +171,7 @@ import "./style.css";
 import "./cockpit.css";
 import { Greeting, Projection } from "./Nucleus";
 import "./nucleus.css";
+import "./reading.css";
 
 const statusLabel: Record<CoreState, string> = {
   idle: "Em repouso",
@@ -322,6 +325,10 @@ function App() {
   const [streamingText, setStreamingText] = useState("");
   const [outgoing, setOutgoing] = useState<{ conversationId: string; text: string; afterId?: string } | null>(null);
   const threadViewportRef = useRef<HTMLDivElement>(null);
+  const closedTurnRef = useRef<string | null>(null);
+  const [interrupted, setInterrupted] = useState<"cancelled" | "error">();
+  const [sections, setSections] = useState<string[]>([]);
+  const [away, setAway] = useState(false);
   const pinnedToBottomRef = useRef(true);
   const [liveTools, setLiveTools] = useState<ToolTrace[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -762,8 +769,9 @@ function App() {
     isStreamingRef.current = false;
     setIsStreaming(false);
     getSpeechQueue().stop();
+    closedTurnRef.current = activeConvIdRef.current;
+    setInterrupted("cancelled");
     await cancelChat().catch(() => {});
-    setStreamingText("");
     setLiveTools([]);
     activate("idle");
   }
@@ -903,6 +911,10 @@ function App() {
       setAttachedFiles([]);
     }
     setErrorBanner(null);
+    closedTurnRef.current = null;
+    setInterrupted(undefined);
+    pinnedToBottomRef.current = true;
+    setAway(false);
     setOutgoing({ conversationId: convId, text: finalText, afterId: messages.at(-1)?.id });
     setStreamingText("");
     setLiveTools([]);
@@ -1716,6 +1728,7 @@ function App() {
           });
         }
       } else if (ev.type === "delta") {
+        if (closedTurnRef.current === ev.conversationId) return;
         const speech = getSpeechQueue();
         const ttsOn = speech.isEnabled();
         if (modeRef.current === "thinking") {
@@ -1728,7 +1741,7 @@ function App() {
       } else if (ev.type === "done") {
         isStreamingRef.current = false;
         setIsStreaming(false);
-            setStreamingText("");
+        setStreamingText("");
         setLiveTools([]);
         setMessages((prev) => [...prev, ev.message]);
         void refreshLists();
@@ -1760,14 +1773,16 @@ function App() {
       } else if (ev.type === "cancelled") {
         isStreamingRef.current = false;
         setIsStreaming(false);
-            setStreamingText("");
+        closedTurnRef.current = ev.conversationId;
+        setInterrupted("cancelled");
         setLiveTools([]);
         getSpeechQueue().stop();
         activate("idle");
       } else if (ev.type === "error") {
         isStreamingRef.current = false;
         setIsStreaming(false);
-            setStreamingText("");
+        closedTurnRef.current = ev.conversationId;
+        setInterrupted("error");
         setLiveTools([]);
         getSpeechQueue().stop();
         setErrorBanner(ev.error);
@@ -1950,6 +1965,12 @@ function App() {
     safeBind(
       onCompanionSync((ev) => {
         const targetId = ev.conversationId;
+        // Companion turns also deliver deltas, without a local submit.
+        if (targetId) {
+          closedTurnRef.current = null;
+          setInterrupted(undefined);
+          setStreamingText("");
+        }
         if (targetId && targetId !== activeConvIdRef.current) {
           dismissContext();
           setActiveConvId(targetId);
@@ -2052,14 +2073,35 @@ function App() {
       }
     : null;
   const outgoingText = outgoing?.conversationId === activeConvId ? outgoing.text : "";
-  const hasThread = messages.length > 0 || !!outgoingText || isStreaming;
+  const hasThread = messages.length > 0 || !!outgoingText || !!streamingText || isStreaming;
+  // Index the final rendered headings only once, without reparsing every delta.
+  useLayoutEffect(() => {
+    const last = threadViewportRef.current?.querySelector(".response-hud:last-child");
+    const titles = last?.querySelectorAll(".reading-prose > :is(h2,h3,h4)");
+    setSections(!isStreaming && !streamingText && titles && titles.length > 1
+      ? Array.from(titles, h => (h.textContent ?? "").slice(0, 100)) : []);
+  }, [messages, isStreaming, !!streamingText, workspaceView, immersive]);
+
   // Keep the details trigger above the greeting when notices, files or a
   // multiline draft resize the dock. No per-frame geometry reads.
   useLayoutEffect(() => {
     const viewport = threadViewportRef.current;
     const welcome = viewport?.querySelector<HTMLElement>(".console-welcome");
     const workspace = viewport?.closest<HTMLElement>(".workspace");
-    if (!welcome || !workspace || !viewport) return;
+    if (!workspace || !viewport) return;
+    const dock = workspace.querySelector<HTMLElement>(".conversation-bottom");
+    if (!welcome && dock) {
+      const observer = new ResizeObserver(() => {
+        workspace.style.setProperty("--dock-height", dock.offsetHeight + "px");
+        if (pinnedToBottomRef.current) viewport.scrollTop = viewport.scrollHeight;
+      });
+      observer.observe(dock);
+      return () => {
+        observer.disconnect();
+        workspace.style.removeProperty("--dock-height");
+      };
+    }
+    if (!welcome) return;
     const position = () => {
       const gap = workspace.getBoundingClientRect().bottom - welcome.getBoundingClientRect().top;
       workspace.style.setProperty("--greeting-bottom", gap + "px");
@@ -2083,7 +2125,8 @@ function App() {
 
   useEffect(() => {
     pinnedToBottomRef.current = true;
-  }, [activeConvId, outgoingText, workspaceView]);
+    setAway(false);
+  }, [activeConvId, workspaceView]);
 
   useEffect(() => {
     const viewport = threadViewportRef.current;
@@ -2443,9 +2486,13 @@ function App() {
             <Projection />
             <div className={hasThread ? "conversation-scroll with-thread" : "conversation-scroll"}
               ref={threadViewportRef}
+              role={hasThread ? "region" : undefined}
+              tabIndex={hasThread ? 0 : undefined}
+              aria-label={hasThread ? "Leitura da conversa" : undefined}
               onScroll={(event) => {
                 const el = event.currentTarget;
-                pinnedToBottomRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 96;
+                pinnedToBottomRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
+                setAway(!pinnedToBottomRef.current);
               }}>
               {hasThread ? (
                 <div className="console-thread" aria-label="Mensagens">
@@ -2463,7 +2510,7 @@ function App() {
                     <article className="thread-user"><span>Você</span><p>{outgoingText}</p></article>
                   )}
                   {streamingText ? (
-                    <ResponseCard text={streamingText} streaming={isStreaming} speaking={isSpeaking}
+                    <ResponseCard text={streamingText} interrupted={isStreaming ? undefined : interrupted} streaming={isStreaming} speaking={isSpeaking}
                       canReplay={false} onReplay={() => {}} />
                   ) : isStreaming && <p className="thread-wait" role="status"><i />JARVIS está processando…</p>}
                 </div>
@@ -2484,6 +2531,34 @@ function App() {
               )}
             </div>
             <div className="conversation-bottom">
+            {(away || sections.length > 1) && hasThread && !pendingApproval && !contextSession && (
+              <div className="read-tools">
+                {sections.length > 1 && (
+                  <label>
+                    <ListTree size={16} aria-hidden />
+                    <select aria-label="Ir para seção da última resposta" value="" onChange={e => {
+                      const target = threadViewportRef.current?.querySelectorAll<HTMLElement>(
+                        ".response-hud:last-child .reading-prose > :is(h2,h3,h4)"
+                      )[Number(e.target.value)];
+                      if (!target) return;
+                      target.tabIndex = -1;
+                      target.focus({ preventScroll: true });
+                      target.scrollIntoView({ block: "start" });
+                    }}>
+                      <option value="" disabled>{sections.length} seções</option>
+                      {sections.map((title, i) => <option key={i} value={i}>{title}</option>)}
+                    </select>
+                  </label>
+                )}
+                {away && <button type="button" className="read-end" onClick={() => {
+                  const viewport = threadViewportRef.current;
+                  if (viewport) viewport.scrollTop = viewport.scrollHeight;
+                  pinnedToBottomRef.current = true;
+                  setAway(false);
+                  inputRef.current?.focus();
+                }}><ArrowDown size={15} /> Ir ao fim</button>}
+              </div>
+            )}
             {pendingApproval && (
               <div className="approval-card" role="alertdialog" aria-label="Aprovação de ação">
                 <div className="approval-head">
@@ -2570,13 +2645,13 @@ function App() {
               </div>
             )}
 
-            <div className="composer">
+            <div className="composer" data-expanded={!!attachedImage || attachedFiles.length > 0 || draft.includes("\n") || draft.length > 80 || undefined}>
               {(attachedImage || attachedFiles.length > 0) && (
                 <div className="attachment-tray" aria-label="Anexos prontos para enviar">
                   {attachedImage && (
                     <div className="attach-img-chip">
                       <img src={attachedImage.previewUrl} alt={attachedImage.name} />
-                      <span>{attachedImage.name}</span>
+                      <span title={attachedImage.name}>{attachedImage.name}</span>
                       <button
                         type="button"
                         className="icon-tiny"
@@ -2590,7 +2665,7 @@ function App() {
                   {attachedFiles.map((f) => (
                     <div key={f.id} className="attach-file-chip">
                       <FileText />
-                      <span>{f.name}</span>
+                      <span title={f.name}>{f.name}</span>
                       <button
                         type="button"
                         className="icon-tiny"
@@ -2691,7 +2766,12 @@ function App() {
                     <ClipboardPaste />
                   </button>
                 </div>
-                <span className="console-composer-hint">Enter para enviar</span>
+                {draft && (
+                  <span className="draft-guide" data-limit={draft.length >= 3800 || undefined}>
+                    <span>Shift + Enter para quebrar linha</span>
+                    <span>{draft.length} / 4000</span>
+                  </span>
+                )}
                 <div className="form-actions">
                   <button
                     type="button"

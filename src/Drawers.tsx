@@ -8,6 +8,7 @@
  *   Wake Word), Sistema (Permissões, Atalho Global e **Auto-Updater GitHub Releases**),
  *   Visual (Temas e Qualidade 3D) e Celular (**Jarvis Companion** via LAN, Tailscale ou Túnel HTTPS).
  */
+import { MarkdownBlocks } from "./ResponseCard";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
@@ -391,11 +392,17 @@ export function HistoryDrawer({
         <button
           type="button"
           className="conv-row-btn"
+          aria-current={isActive || undefined}
           onClick={() => onSelectConversation(c.id)}
         >
           <MessageSquare />
           <span className="conv-row-title">{c.title}</span>
-          <small>{c.message_count}</small>
+          <small>
+            {Number.isFinite(Date.parse(c.updated_at)) && (
+              <time dateTime={c.updated_at}>{new Date(c.updated_at).toLocaleDateString("pt-BR", { day: "2-digit", month: "short", year: "numeric" })}</time>
+            )}
+            {c.message_count} {c.message_count === 1 ? "mensagem" : "mensagens"}
+          </small>
         </button>
         <div className="conv-row-actions">
           <button
@@ -494,7 +501,7 @@ export function HistoryDrawer({
                 title="Exportar conversa atual como Markdown (.md)"
                 onClick={exportConversationMarkdown}
               >
-                <Download /> .md
+                <Download /> Exportar .md
               </button>
             )}
           </div>
@@ -516,14 +523,18 @@ export function HistoryDrawer({
 
           {projectErr && <small className="warn-tag">{projectErr}</small>}
 
-          {conversations.length > 2 && (
+          {(conversations.length > 2 || convSearch) && (
+            <label className="history-filter">
+              <Search size={16} aria-hidden />
             <input
               type="search"
               value={convSearch}
-              placeholder="Filtrar conversas por título ou conteúdo…"
+              placeholder="Buscar por título ou trecho…"
               aria-label="Filtrar conversas"
               onChange={(e) => setConvSearch(e.target.value)}
             />
+              {searchNeedle && <span role="status">{filteredConvs.length} de {conversations.length}</span>}
+            </label>
           )}
 
           <div className="codex-sidebar-lists">
@@ -581,7 +592,8 @@ export function HistoryDrawer({
               <div className="section-kicker">Recentes</div>
               <div className="recent-convs">
                 {recentConvs.length === 0 ? (
-                  <p className="empty-hint">Todas as conversas estão organizadas nos projetos acima.</p>
+                  <p className="empty-hint">{searchNeedle ? "Nenhuma conversa recente corresponde à busca."
+                    : conversations.length ? "Todas as conversas estão nos projetos acima." : "Nenhuma conversa ainda."}</p>
                 ) : (
                   recentConvs.map(renderConvRow)
                 )}
@@ -637,7 +649,7 @@ export function HistoryDrawer({
                       ))}
                     </div>
                   )}
-                  <p>{m.text}</p>
+                  {m.role === "user" ? <p>{m.text}</p> : <MarkdownBlocks text={m.text} />}
                 </div>
               ))
             )}
