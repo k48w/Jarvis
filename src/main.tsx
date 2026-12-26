@@ -34,6 +34,7 @@ import {
 import "@fontsource-variable/space-grotesk";
 import Stage, { type VisualTheme } from "./Stage";
 import { HudOverlay } from "./HudOverlay";
+import { UserText } from "./UserText";
 import { TurnActivity } from "./TurnActivity";
 import { ResponseCard } from "./ResponseCard";
 import { ContextSurface } from "./ContextSurface";
@@ -243,6 +244,7 @@ interface AttachedFile {
   name: string;
   content: string;
   size: number;
+  partial?: boolean;
 }
 
 async function compressImageBlob(blob: Blob, name: string): Promise<AttachedImage> {
@@ -575,7 +577,9 @@ function App() {
           continue;
         }
         let content = "";
+        let partial = false;
         if (file.name.toLowerCase().endsWith(".pdf")) {
+          partial = true;
           const buf = new Uint8Array(await file.arrayBuffer());
           const raw = new TextDecoder("latin1").decode(buf);
           const textMatches = Array.from(raw.matchAll(/\(([^()\\]{3,200})\)/g))
@@ -586,7 +590,9 @@ function App() {
             ? `[Trechos extraídos do PDF ${file.name}]\n${textMatches.join(" ").slice(0, 18_000)}`
             : `[PDF anexado: ${file.name} (${Math.round(file.size / 1024)} KB) — PDF binário/escaneado sem texto plano extraível]`;
         } else {
-          content = (await file.text()).slice(0, 24_000);
+          const source = await file.text();
+          partial = source.length > 24_000;
+          content = source.slice(0, 24_000);
         }
         setAttachedFiles((prev) => [
           ...prev.slice(-3),
@@ -595,6 +601,7 @@ function App() {
             name: file.name,
             content,
             size: file.size,
+            partial,
           },
         ]);
       } catch (err) {
@@ -616,7 +623,8 @@ function App() {
         });
         notifyMascot("Imagem do Ctrl+C anexada!", "cheer");
       } else if (clip.kind === "text" && clip.text) {
-        const clean = clip.text.slice(0, 24_000);
+        const original = clip.text;
+        const clean = original.slice(0, 24_000);
         setAttachedFiles((prev) => [
           ...prev.slice(-3),
           {
@@ -624,6 +632,7 @@ function App() {
             name: "Texto do Ctrl+C",
             content: clean,
             size: clean.length,
+            partial: clean.length < original.length,
           },
         ]);
         notifyMascot("Texto do Ctrl+C anexado!", "cheer");
@@ -2493,7 +2502,7 @@ function App() {
                   <h1 className="context-sr">{currentTitle || "Nova conversa"}</h1>
                   {messages.map((message) => (
                     message.role === "user" ? (
-                      <article className="thread-user" key={message.id}><span>Você</span><p>{message.text}</p></article>
+                      <article className="thread-user" key={message.id}><span>Você</span><UserText text={message.text} /></article>
                     ) : (
                       <ResponseCard key={message.id} traces={message.tool_events} text={message.text} streaming={false}
                         speaking={isSpeaking && message.id === lastAssistant?.id && !streamingText}
@@ -2501,7 +2510,7 @@ function App() {
                     )
                   ))}
                   {outgoingText && !messages.some((m, index) => m.role === "user" && m.text === outgoingText && index > messages.findIndex((prev) => prev.id === outgoing?.afterId)) && (
-                    <article className="thread-user"><span>Você</span><p>{outgoingText}</p></article>
+                    <article className="thread-user"><span>Você</span><UserText text={outgoingText} /></article>
                   )}
                   {isStreaming && liveTools.length > 0 && <TurnActivity traces={liveTools} live />}
                   {streamingText ? (
@@ -2651,6 +2660,7 @@ function App() {
                     <div key={f.id} className="attach-file-chip">
                       <FileText />
                       <span title={f.name}>{f.name}</span>
+                      {f.partial && <small title="Apenas o texto extraído será enviado">Texto parcial</small>}
                       <button
                         type="button"
                         className="icon-tiny"

@@ -168,3 +168,17 @@
 .read-code [data-token=string] { color:#9ce3c5 }
 .read-code [data-token=keyword] { color:#8addfe }
 .read-code [data-token=number] { color:#ffc58e }
+
+.user-text {
+  & details { margin:9px 0 0; max-width:100% }
+  & details[open] summary { color:white }
+  & summary { display:flex; align-items:center; gap:8px; color:#9fdef3; cursor:pointer; width:fit-content; max-width:100%; padding:5px 3px; font-size:13px }
+  & summary b { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  & summary small, & summary svg { flex:none }
+  & summary small { color:#a4bcca; font-size:12px }
+  & summary::after { content:"⌄"; margin:0 6px 4px 3px }
+  & details[open] summary::after { transform:rotate(180deg); margin-block:4px 0 }
+  & pre { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.6 ui-monospace,monospace; padding:10px 14px; max-height:26vh; overflow:auto; background:#0b1720; color:#cce2ed; margin:6px 0 }
+}
+.user-text > p:has(+ details[open][data-whole]) { display:none }
+#nucleus .attach-file-chip small { color:#ffc491; white-space:nowrap; font-size:12px }

@@ -8,6 +8,7 @@
  *   Wake Word), Sistema (Permissões, Atalho Global e **Auto-Updater GitHub Releases**),
  *   Visual (Temas e Qualidade 3D) e Celular (**Jarvis Companion** via LAN, Tailscale ou Túnel HTTPS).
  */
+import { UserText } from "./UserText";
 import { MarkdownBlocks } from "./ResponseCard";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -649,7 +650,7 @@ export function HistoryDrawer({
                       ))}
                     </div>
                   )}
-                  {m.role === "user" ? <p>{m.text}</p> : <MarkdownBlocks text={m.text} />}
+                  {m.role === "user" ? <UserText text={m.text} /> : <MarkdownBlocks text={m.text} />}
                 </div>
               ))
             )}

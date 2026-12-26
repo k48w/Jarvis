@@ -98,6 +98,22 @@ try {
   assert.equal(await p.evaluate(()=>window.lastCopy),"Trecho\tkm\tTempo\nMirante → Rio\t12\t4 h 30\nRio → Vale\t8\t3 h");
   await btn("Copiar código").click();
   assert.equal(await p.evaluate(()=>window.lastCopy),line);
+  const file={name:"percurso.txt",mimeType:"text/plain",buffer:Buffer.from(Array.from({length:40},(_,i)=>"Ponto "+(i+1)+" · parada de reconhecimento").join("\n"))};
+  await p.locator("input[type=file]").first().setInputFiles(file);
+  await p.locator(".attachment-tray").waitFor();
+  await send("Qual o melhor ponto para uma pausa?");
+  await done("Eu faria uma pausa no **ponto 20**, na metade da sequência.");
+  await shot("05-arquivo");
+  const fileSummary=p.locator(".thread-user details summary");
+  assert.match(await fileSummary.innerText(),/40 linhas/);
+  await fileSummary.press("Enter");
+  const fileContent=p.getByLabel("Conteúdo enviado");
+  assert.equal(await fileContent.textContent(),"--- Anexo: percurso.txt ---\n"+file.buffer.toString());
+  await fileSummary.press("Enter");
+  assert.equal(await fileContent.isVisible(),false);
+  await p.locator("input[type=file]").first().setInputFiles({...file,buffer:Buffer.from("x".repeat(24001))});
+  await p.getByText("Texto parcial",{exact:true}).waitFor();
+  await btn("Remover percurso.txt").click();
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();
